@@ -327,7 +327,9 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 .rec-row input { width: 22px; height: 22px; margin: 0 8px; accent-color: #1e4fd8; flex: 0 0 auto; }
 .rec-row .rec-play { flex: 1 1 auto; width: auto; height: 48px; justify-content: start; text-align: right; font: inherit; font-size: 15px; padding: 0 4px; display: flex; gap: 8px; }
 .rec-row .rec-play svg { width: 20px; height: 20px; fill: #1e4fd8; stroke: none; flex: 0 0 auto; }
-.rec-row .rec-del { color: #b3261e; }
+.rec-row .rec-del, .lrec-row .rec-del { color: #b3261e; }
+.lrec-row .rec-del { flex: 0 0 auto; }
+.lrec-row .rec-del:disabled { opacity: 0.35; }
 .rec-row.live .rec-play { color: #b3261e; }
 #recDlg .dlg-btns button:disabled { opacity: 0.4; }
 #recDlg button[hidden] { display: none; }
@@ -415,6 +417,11 @@ body.nobar #pagesPanel { top: 0; }
 .pp-t.empty { font-weight: 400; color: #999; }
 .pp-n { font-size: 13px; line-height: 1.4; color: #666; overflow-wrap: anywhere; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .pp-item.cur .pp-t:not(.empty) { color: #1e4fd8; }
+/* צר: מתחת לתמונה, במקום המספר */
+.pp-text.compact { min-height: 0; padding: 4px 4px 2px; margin-top: 2px; align-items: center; text-align: center; gap: 2px; }
+.pp-text.compact .pp-t { font-size: 13.5px; }
+.pp-text.compact .pp-t.empty { font-size: 13px; color: #888; white-space: pre; }
+.pp-text.compact .pp-n { font-size: 12px; -webkit-line-clamp: 2; }
 .pp-item img, .pp-item .ph {
   display: block; width: 100%; aspect-ratio: 1000 / 1425; background: #fff; border-radius: 6px;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12); object-fit: cover;
