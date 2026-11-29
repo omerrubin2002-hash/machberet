@@ -467,6 +467,14 @@
     perfShow();
   }
 
+  // תמונת PDF שצוירה הופכת ל-ImageBitmap: נטענת לכרטיס הגרפי פעם אחת, במקום להעתיק אותה מחדש בכל פריים של גלילה
+  // (קנבס ש-pdf.js צייר עליו עובר לרוב לזיכרון רגיל, וזה גורם לגלילה לפגר אחרי האצבע)
+  async function toBitmap(c) {
+    if (!window.createImageBitmap) return c;
+    try { const b = await createImageBitmap(c); c.width = 0; return b; } catch (e) { return c; }
+  }
+  function freeBmp(x) { if (!x) return; if (x.close) x.close(); else x.width = 0; }
+
   const BG_KEEP = 6, bgCache = new Map(), bgQueue = [];
   let bgBusy = false, bgTimer = 0;
   function bgMaxPx(pg) { return Math.max(64, Math.min(4096, Math.sqrt(7e6 * PAGE_W / pg.bg.h))); }
@@ -478,7 +486,7 @@
     bgCache.set(k, e);
     for (const [kk, x] of bgCache) {
       if (bgCache.size <= BG_KEEP) break;
-      if (x !== e && !x.queued && !x.waiters.length) { if (x.c) x.c.width = 0; bgCache.delete(kk); }
+      if (x !== e && !x.queued && !x.waiters.length) { freeBmp(x.c); bgCache.delete(kk); }
     }
     return e;
   }
@@ -515,8 +523,9 @@
       const pt0 = performance.now();
       await page.render({ canvasContext: g, viewport: vp }).promise;
       if (perf.on) perfAdd('PDF עמוד שלם ' + c.width + 'px', performance.now() - pt0);
-      if (e.c) e.c.width = 0;
-      e.c = c; e.w = c.width;
+      const bmp = await toBitmap(c);
+      freeBmp(e.c);
+      e.c = bmp; e.w = bmp.width;
     } catch (err) { console.error(err); e.err = true; }
     e.queued = false;
     bgBusy = false;
@@ -569,8 +578,9 @@
       if (perf.on) perfAdd('PDF חלק חד (זום)', performance.now() - pt0);
       if (detailTask !== task) return;
       detailTask = null;
-      if (bgDetail) bgDetail.c.width = 0;
-      bgDetail = { key, a, x0, y0, x1: x0 + c.width / a, y1: y0 + c.height / a, c };
+      const x1n = x0 + c.width / a, y1n = y0 + c.height / a, bmp = await toBitmap(c);
+      if (bgDetail) freeBmp(bgDetail.c);
+      bgDetail = { key, a, x0, y0, x1: x1n, y1: y1n, c: bmp };
       requestRender();
     } catch (err) { if (!err || err.name !== 'RenderingCancelledException') console.error(err); }
   }
