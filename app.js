@@ -88,7 +88,7 @@
       lassoMode: s.lassoMode === 'whole' ? 'whole' : 'cut',
       tool: ['pen', 'hl', 'eraser', 'lasso', 'shape', 'laser'].includes(s.tool) ? s.tool : 'pen',
       shape: {
-        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri'].includes(s.shape.kind) ? s.shape.kind : 'line',
+        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri'].includes(s.shape.kind) ? s.shape.kind : 'line',
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
@@ -178,7 +178,7 @@
         t.onabort = () => rej(t.error);
       });
     }
-    const rec = (k) => ({ id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t });
+    const rec = (k) => ({ id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape });
     const store = (k) => (k.img ? 'images' : 'strokes');
     return {
       load: (page) => run('strokes', 'readonly', (s) => s('strokes').index('page').getAll(page)),
@@ -341,7 +341,13 @@
     }
     const pad = rec.size * 1.5;
     // t = מתי הקו נכתב (מילישניות), לניגון ההקלטה מהרגע הזה
-    return { id: rec.id, page: rec.page, type, color: rec.color, size: rec.size, t: rec.t, pts, n, arc, total, bbox: [x0 - pad, y0 - pad, x1 + pad, y1 + pad], path: null };
+    const st = { id: rec.id, page: rec.page, type, color: rec.color, size: rec.size, t: rec.t, pts, n, arc, total, bbox: [x0 - pad, y0 - pad, x1 + pad, y1 + pad], path: null };
+    if (validShape(rec.shape)) st.shape = { k: rec.shape.k, p: Array.from(rec.shape.p) }; // צורה: נקודות השליטה (לעריכה אחר כך)
+    return st;
+  }
+  const SHAPE_NPTS = { line: 4, arrow: 4, rect: 4, ellipse: 4, tri: 6, quad: 8 };
+  function validShape(s) {
+    return !!(s && SHAPE_NPTS[s.k] && s.p && s.p.length === SHAPE_NPTS[s.k] && Array.prototype.every.call(s.p, (v) => typeof v === 'number' && isFinite(v)));
   }
 
   // ===================== תמונות =====================
@@ -1078,7 +1084,7 @@
   // נשמר במאגר files בשם 'undo:<עמוד>'. נמחק כשהעמוד נמחק סופית (gcFiles).
   const UNDO_KEEP = 50;
   const undoItem = (k) => (k.img ? Object.assign(imgRec(k), { img: true })
-    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t });
+    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape });
   const undoBack = (r) => (r.img ? makeImg(r) : makeStroke(r));
   let undoTimer = 0, undoPid = null;
   function saveUndoSoon() {
@@ -1347,7 +1353,26 @@
   function buildShape(k, x0, y0, x, y) {
     if (k === 'line' || k === 'arrow') { [x, y] = snapEnd(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
     if (k === 'rect' || k === 'ellipse') { [x, y] = snapBox(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
+    if (k === 'rtri') return { k: 'tri', p: [x0, y0, x0, y, x, y] }; // ישר זווית: הזווית הישרה מתחת לנקודת ההתחלה
     return { k: 'tri', p: [(x0 + x) / 2, y0, x, y, x0, y] };
+  }
+  // משולש: זווית קרובה ל-90° בקודקוד J נעשית ישרה בדיוק (מזיזים את הקודקוד m)
+  function snapTri(p, m) {
+    if (!settings.shape.snap) return p;
+    const P = [[p[0], p[1]], [p[2], p[3]], [p[4], p[5]]];
+    for (let j = 0; j < 3; j++) {
+      if (j === m) continue;
+      const o = 3 - j - m, J = P[j], O = P[o], M = P[m];
+      const a1 = Math.atan2(O[1] - J[1], O[0] - J[0]), a2 = Math.atan2(M[1] - J[1], M[0] - J[0]);
+      let d = Math.abs(a1 - a2); d = Math.min(d, Math.PI * 2 - d);
+      if (Math.abs(d - Math.PI / 2) < 8 * Math.PI / 180) {
+        const ol = Math.hypot(O[0] - J[0], O[1] - J[1]) || 1, nx = -(O[1] - J[1]) / ol, ny = (O[0] - J[0]) / ol;
+        const t = (M[0] - J[0]) * nx + (M[1] - J[1]) * ny;
+        const q = p.slice(); q[m * 2] = J[0] + nx * t; q[m * 2 + 1] = J[1] + ny * t;
+        return q;
+      }
+    }
+    return p;
   }
   function shapeLabel(sh) {
     const p = sh.p;
@@ -1376,7 +1401,7 @@
     }
     if ((sh.k === 'line' || sh.k === 'arrow')) { const j = i ? 0 : 2; [x, y] = snapEnd(p[j], p[j + 1], x, y); }
     p[i * 2] = x; p[i * 2 + 1] = y;
-    return { k: sh.k, p };
+    return { k: sh.k, p: sh.k === 'tri' ? snapTri(p, i) : p };
   }
   function drawLabel(text, wxp, wyp) {
     const sx = wxp * rendered.s + rendered.ox, sy = wyp * rendered.s + rendered.oy - 34;
@@ -1431,6 +1456,15 @@
     hs.forEach(([hx, hy], i) => { const d = Math.hypot(hx - x, hy - y); if (d < bd) { bd = d; best = i; } });
     return best;
   }
+  // הקשה על צורה קיימת (בכלי הצורות או בלאסו): מופיעות הידיות שלה
+  function editShapeAt(x, y) {
+    const R = 14 / view.s;
+    for (let i = strokes.length - 1; i >= 0; i--) {
+      const st = strokes[i];
+      if (st.shape && hitStrokeSeg(st, x, y, x, y, R)) { shapeEdit = { st }; drawShapeHandles(); return true; }
+    }
+    return false;
+  }
   const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t });
   function moveShapeHandle(x, y) {
     const E = shapeEdit, D = E.drag;
@@ -1456,16 +1490,15 @@
   function moveShape(x, y) {
     const S = shapeLive, sh = buildShape(S.kind, S.x0, S.y0, x, y);
     S.st = shapeStroke(sh, S.base);
-    const end = shapeHandles(sh), h = end[S.kind === 'tri' ? 1 : S.kind === 'rect' || S.kind === 'ellipse' ? 2 : 1];
+    const end = shapeHandles(sh), h = end[S.kind === 'tri' ? 1 : S.kind === 'rect' || S.kind === 'ellipse' || S.kind === 'rtri' ? 2 : 1];
     drawShapePreview(S.st, shapeLabel(sh), h[0], h[1], false);
   }
   function endShape() {
     const S = shapeLive;
     shapeLive = null;
     overlayDirty = true; clearOverlay();
-    if (!S.st) return;
-    const b = polyBox(S.st.shape.p);
-    if (Math.max(b[2] - b[0], b[3] - b[1]) < 4) return; // הקשה בלי גרירה
+    const b = S.st ? polyBox(S.st.shape.p) : [0, 0, 0, 0];
+    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 8) { editShapeAt(S.x0, S.y0); return; } // הקשה בלי גרירה: עריכת צורה קיימת
     commit({ add: [S.st], remove: [] });
     shapeEdit = { st: S.st };
     render();
@@ -1554,7 +1587,7 @@
         if (inner > 155 * Math.PI / 180 || Math.hypot(a[0] - v[0], a[1] - v[1]) < len * 0.06) { V.splice(i, 1); changed = true; break; }
       }
     }
-    if (V.length === 3) return { k: 'tri', p: V.flat() };
+    if (V.length === 3) { let p = V.flat(); for (let m = 0; m < 3; m++) { const q = snapTri(p, m); if (q !== p) { p = q; break; } } return { k: 'tri', p }; }
     if (V.length === 4) {
       const axis = V.every((v, i) => {
         const u = V[(i + 1) % 4], a = Math.abs(Math.atan2(u[1] - v[1], u[0] - v[0])) % (Math.PI / 2);
@@ -1571,30 +1604,44 @@
     return null;
   }
 
-  // ----- מצביע לייזר: שובל אדום שנעלם תוך פחות משנייה. לא נשמר ולא נכנס לביטול -----
-  const LASER_LIFE = 900;
+  // ----- מצביע לייזר: כל הקווים נשארים כל עוד ממשיכים לצייר, ונעלמים יחד ~2 שנ' אחרי ההרמה האחרונה.
+  // לא נשמר ולא נכנס לביטול. laserPts = רשימת קווים (כל נגיעה = קו נפרד, בלי חיבור ביניהם) -----
+  const LASER_HOLD = 1800, LASER_FADE = 700;
+  let laserEnd = 0;
+  function laserStart(x, y) {
+    laserPts.push([]);
+    laserAdd(x, y);
+  }
+  function laserUp() { laserLive = null; laserEnd = performance.now(); }
   function laserAdd(x, y) {
-    laserPts.push({ x, y, t: performance.now() });
+    const cur = laserPts[laserPts.length - 1];
+    if (cur) cur.push(x, y);
     if (!laserRaf) laserRaf = requestAnimationFrame(laserFrame);
   }
   function laserFrame() {
     laserRaf = 0;
-    const now = performance.now(), last = laserPts[laserPts.length - 1];
-    laserPts = laserPts.filter((p) => now - p.t < LASER_LIFE || (laserLive && p === last));
+    const now = performance.now();
+    const f = laserLive ? 1 : Math.max(0, Math.min(1, 1 - (now - laserEnd - LASER_HOLD) / LASER_FADE));
     overlayDirty = true; clearOverlay();
-    if (!laserPts.length) return;
+    if (f <= 0) { laserPts = []; return; }
     setWorld(octx, rendered);
     octx.lineCap = octx.lineJoin = 'round';
     const s = rendered.s;
-    for (const [lw, col] of [[14, '255,60,60,0.22'], [5, '255,40,40,0.95'], [2, '255,235,235,1']]) {
+    octx.globalAlpha = f;
+    for (const [lw, col] of [[14, 'rgba(255,60,60,0.22)'], [5, 'rgba(255,40,40,0.95)'], [2, 'rgba(255,235,235,1)']]) {
       octx.lineWidth = lw / s;
-      for (let i = 1; i < laserPts.length; i++) {
-        const a = laserPts[i - 1], b = laserPts[i], f = Math.max(0, 1 - (now - b.t) / LASER_LIFE);
-        const c = col.split(','); c[3] = String(+c[3] * f);
-        octx.strokeStyle = 'rgba(' + c.join(',') + ')';
-        octx.beginPath(); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); octx.stroke();
+      octx.strokeStyle = col;
+      octx.beginPath();
+      for (const L of laserPts) {
+        if (!L.length) continue;
+        octx.moveTo(L[0], L[1]);
+        for (let i = 2; i < L.length; i += 2) octx.lineTo(L[i], L[i + 1]);
+        if (L.length === 2) octx.lineTo(L[0] + 0.01, L[1]);
       }
+      octx.stroke();
     }
+    octx.globalAlpha = 1;
+    const cur = laserPts[laserPts.length - 1], last = cur && cur.length ? { x: cur[cur.length - 2], y: cur[cur.length - 1] } : null;
     if (laserLive && last) {
       octx.globalAlpha = 1;
       octx.fillStyle = 'rgba(255,40,40,0.35)'; octx.beginPath(); octx.arc(last.x, last.y, 11 / s, 0, Math.PI * 2); octx.fill();
@@ -1945,6 +1992,7 @@
     overlayDirty = true; clearOverlay();
     const b = polyBox(P);
     if (P.length < 6 || ((b[2] - b[0]) * view.s < 6 && (b[3] - b[1]) * view.s < 6)) {
+      if (editShapeAt(P[0], P[1])) return; // הקשה על צורה: ידיות לעריכה
       const im = imageAt(P[0], P[1]); // הקשה בלאסו על תמונה: בוחרת אותה
       if (im) selectImage(im);
       return;
@@ -2140,7 +2188,8 @@
     for (let i = 0; i < src.length; i += 3) {
       pts[i] = src[i] * T.k + T.tx; pts[i + 1] = src[i + 1] * T.k + T.ty; pts[i + 2] = src[i + 2];
     }
-    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, t: st.t, pts });
+    const shape = st.shape ? { k: st.shape.k, p: st.shape.p.map((v, i) => (i % 2 ? v * T.k + T.ty : v * T.k + T.tx)) } : undefined;
+    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, t: st.t, pts, shape });
   }
   function endSelDrag() {
     const D = selDrag;
@@ -2208,7 +2257,7 @@
     if (!sel) return;
     const b = polyBox(sel.poly);
     clipboard = {
-      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(st.pts) })),
+      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, shape: st.shape, pts: Float32Array.from(st.pts) })),
       poly: sel.poly.slice(), cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2,
     };
   }
@@ -2284,7 +2333,7 @@
   function restyleSelection(patch) {
     if (!sel || busy()) return;
     const ink = sel.items.filter((st) => !st.img), imgs = sel.items.filter((st) => st.img);
-    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, pts: st.pts.slice() }));
+    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
     const action = { add: sel.keep.concat(changed), remove: sel.whole.filter((st) => !st.img).concat(sel.remove) };
     sel = makeSel(changed.concat(imgs), sel.poly);
     commit(action);
@@ -2319,17 +2368,19 @@
   const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
   async function gemini(req, ms) {
     try { return await gemini2(req, ms, aiModel()); } catch (e) {
-      if (!(e && e.ai === 'quota') || aiModel() === GEMINI_FALLBACK) throw e;
-      toast('המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK);
+      if (!(e && (e.ai === 'quota' || e.ai === 'busy')) || aiModel() === GEMINI_FALLBACK) throw e;
+      toast(e.ai === 'quota' ? 'המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK : aiModel() + ' עמוס, עובר ל-' + GEMINI_FALLBACK);
       return gemini2(req, ms, GEMINI_FALLBACK);
     }
   }
-  // עומס זמני אצל Google (500/503/504): מחכים רגע ומנסים פעם אחת שוב
+  // עומס זמני אצל Google (500/503/504): מנסים שוב עוד פעמיים (אחרי 4 ו-10 שנ'), ואז המודל הקל
   async function gemini2(req, ms, model) {
-    try { return await gemini1(req, ms, model); } catch (e) {
-      if (!(e && e.ai === 'busy')) throw e;
-      await new Promise((r) => setTimeout(r, 4000));
-      return gemini1(req, ms, model);
+    for (let i = 0; ; i++) {
+      try { return await gemini1(req, ms, model); } catch (e) {
+        if (!(e && e.ai === 'busy') || i >= 2) throw e;
+        toast('Gemini עמוס, מנסה שוב…');
+        await new Promise((r) => setTimeout(r, i ? 10000 : 4000));
+      }
     }
   }
   async function gemini1(req, ms, model) {
@@ -2478,9 +2529,9 @@
   }
 
   // ----- שאלה על המחברת: העמודים (כתמונות) + תמלולים וסיכומים, ותשובה בחלון -----
-  async function pageJpeg(pg) {
+  async function pageJpeg(pg, sharp) { // sharp: עמוד אחד בלבד, ברזולוציה גבוהה יותר
     const d = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg);
-    const k = Math.min(900 / PAGE_W, 2200 / H);
+    const k = sharp ? Math.min(1500 / PAGE_W, 3600 / H) : Math.min(900 / PAGE_W, 2200 / H);
     await assetsReady(pg, d.images, PAGE_W * k);
     const c = document.createElement('canvas');
     c.width = Math.round(PAGE_W * k); c.height = Math.round(H * k);
@@ -2503,12 +2554,20 @@
     'אם אתה מוסיף ידע משלך שלא מופיע במחברת, התחל את החלק הזה ב-"➕ תוספת:". אם התשובה לא במחברת, אמור את זה. ' +
     'בלי LaTeX: נוסחאות בטקסט רגיל עם ², √, ×, ÷. אפשר כותרות קצרות ורשימות.';
   let asking = false;
-  async function askNotebook(q0) {
+  let askScope = 'page';
+  async function askNotebook(q0, scope0) {
     const nb = curNb;
     if (!nb || (asking && !aiDlg.hidden)) return;
     if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
-    const q = q0 || (await dialog({ title: 'שאלה על המחברת "' + nb.name + '"\nGemini רואה את העמודים, התמלולים והסיכומים.', input: '', placeholder: 'למשל: מה ההגדרה של גבול?', ok: 'שאלה' }) || {}).text;
+    let q = q0, scope = scope0;
+    if (!q) {
+      const r = await dialog({ title: 'שאלה על המחברת "' + nb.name + '"', input: '', placeholder: 'למשל: מה ההגדרה של גבול?', ok: 'שאלה',
+        seg: [['page', 'העמוד הזה'], ['nb', 'כל המחברת']], segVal: askScope });
+      if (!r || !r.text || !r.text.trim()) return;
+      q = r.text; scope = askScope = r.seg === 'nb' ? 'nb' : 'page';
+    }
     if (!q || !q.trim()) return;
+    const onePage = scope !== 'nb';
     asking = true;
     aiNb = nb;
     const title = 'שאלה: ' + q.trim().slice(0, 60);
@@ -2528,11 +2587,11 @@
       }
       const all = txt.join('\n\n');
       let text = null;
-      for (const [maxP, maxT] of [[6, 100000], [3, 40000], [2, 15000]]) {
+      for (const [maxP, maxT] of onePage ? [[1, 30000], [1, 0]] : [[6, 100000], [3, 40000], [2, 15000]]) {
         const pages = near.slice(0, maxP).sort((a, b) => a.i - b.i);
         const parts = [{ text: 'השאלה של הסטודנט (עליה בלבד צריך לענות): ' + q.trim() + '\nהעמוד הפתוח אצלו עכשיו: עמוד ' + (ci + 1) + '. החומר מהמחברת:' }];
         for (const { pg, i } of pages) {
-          if (!jpg.has(pg.id)) jpg.set(pg.id, await pageJpeg(pg));
+          if (!jpg.has(pg.id)) jpg.set(pg.id, await pageJpeg(pg, onePage));
           parts.push({ text: 'עמוד ' + (i + 1) + ':' });
           parts.push({ inlineData: { mimeType: 'image/jpeg', data: jpg.get(pg.id) } });
         }
@@ -2540,15 +2599,15 @@
         if (ctx) parts.push({ text: ctx });
         parts.push({ text: ASK_PROMPT + (near.length > pages.length ? '\n(נשלחו רק ' + pages.length + ' עמודים מתוך ' + near.length + ', הקרובים לעמוד הפתוח.)' : '') + '\n\nהשאלה: ' + q.trim() });
         try { text = await gemini({ contents: [{ role: 'user', parts }] }, 300000); break; } catch (e) {
-          if (!(e && e.ai === 'bad') || maxP === 2) throw e;
+          if (!(e && e.ai === 'bad') || maxP === 2 || maxT === 0) throw e;
           if (token === aiToken) toast('הבקשה גדולה מדי, שולח פחות עמודים…');
         }
       }
       const ent = logAi(nb, { kind: 'ask', q: q.trim(), a: text });
-      if (token === aiToken) aiShowLog(nb, ent, () => askNotebook(q), 'שאלה שוב');
+      if (token === aiToken) aiShowLog(nb, ent, () => askNotebook(q, scope), 'שאלה שוב');
     } catch (e) {
       console.error(e);
-      if (token === aiToken) aiShow(title, null, aiErrText(e), () => askNotebook(q));
+      if (token === aiToken) aiShow(title, null, aiErrText(e), () => askNotebook(q, scope));
     } finally { asking = false; }
   }
 
@@ -3040,7 +3099,7 @@
       if (hi >= 0) { shapeEdit.drag = { pointerId: e.pointerId, i: hi, st2: null }; return; }
       dropShapeEdit();
     }
-    if (settings.tool === 'laser' && !erase) { clearSelection(); laserLive = { pointerId: e.pointerId }; laserAdd(x, y); return; }
+    if (settings.tool === 'laser' && !erase) { clearSelection(); laserLive = { pointerId: e.pointerId }; laserStart(x, y); return; }
     if (sel) {
       const hit = erase ? null : selHit(x, y);
       if (hit) { startSelDrag(e, x, y, hit); return; }
@@ -3096,7 +3155,7 @@
     if (e.pointerType === 'pen') { penIsDown = false; lastPenAt = performance.now(); }
     if (live && e.pointerId === live.pointerId) finishStroke();
     else if (shapeLive && e.pointerId === shapeLive.pointerId) endShape();
-    else if (laserLive && e.pointerId === laserLive.pointerId) laserLive = null; // השובל נעלם לבד
+    else if (laserLive && e.pointerId === laserLive.pointerId) laserUp(); // נעלם לבד אחרי הפסקה
     else if (shapeEdit && shapeEdit.drag && e.pointerId === shapeEdit.drag.pointerId) endShapeHandle();
     else if (eraseState && e.pointerId === eraseState.pointerId) {
       const E = eraseState;
@@ -3148,7 +3207,7 @@
     if (selDrag) endSelDrag();
     if (shapeLive) endShape();
     if (shapeEdit && shapeEdit.drag) endShapeHandle();
-    laserLive = null;
+    if (laserLive) laserUp();
   }
   window.addEventListener('pagehide', flushLive);
   document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); if (undoPid) saveUndoNow(); } });
@@ -4617,7 +4676,7 @@
       if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
       pages.push(np);
       const src = await pageData(pg.id);
-      const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, pts: Float32Array.from(s.pts) }));
+      const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Float32Array.from(s.pts) }));
       if (recs.length) await persist(() => DB.putStrokeRecs(recs));
       const irecs = src.images.map((im) => Object.assign(imgRec(im), { id: newId(), page: np.id }));
       if (irecs.length) await persist(() => DB.putImgRecs(irecs));
@@ -4730,7 +4789,7 @@
         for (const pg of nb.pages) {
           if (pg.bg) fileIds.add(pg.bg.file);
           for (const s of await DB.load(pg.id)) {
-            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, pts: Array.from(s.pts, r2) }));
+            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Array.from(s.pts, r2) }));
             count++;
           }
         }
@@ -4920,6 +4979,7 @@
       for (const v of s.pts) if (typeof v !== 'number' || !isFinite(v)) return null;
       const r = { id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) };
       if (fin(s.t)) r.t = s.t;
+      if (validShape(s.shape)) r.shape = { k: s.shape.k, p: s.shape.p.slice() };
       recs.push(r);
     }
     return { folders, nbs, recs, pages, imgs, files, auds };
