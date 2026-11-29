@@ -102,6 +102,7 @@
       // ציור באצבע: auto = רק במכשיר שהעט עוד לא נגע בו אף פעם (penSeen), on = תמיד, off = אף פעם
       finger: ['auto', 'on', 'off'].includes(s.finger) ? s.finger : 'auto',
       penSeen: !!s.penSeen,
+      cross: s.cross !== false, // כתיבה בין עמודים בגלילה רציפה
       lastInk: s.lastInk === 'hl' ? 'hl' : 'pen',
       penType: PEN_TYPES.includes(s.penType) ? s.penType : 'fountain',
       pens,
@@ -1326,7 +1327,7 @@
   // ----- כתיבה בין עמודים (גלילה רציפה): קו שעובר לעמוד שכן נחתך בקצה הדף, וכל חלק נשמר בעמוד שלו -----
   // ביטול אחד מבטל את כל החלקים (a.other = חלקים שנשמרו בעמודים אחרים)
   function crossPages(st) {
-    if (!contOn() || (st.bbox[1] >= -1 && st.bbox[3] <= PAGE_H + 1)) return false;
+    if (!contOn() || !settings.cross || (st.bbox[1] >= -1 && st.bbox[3] <= PAGE_H + 1)) return false;
     const sp = stackPages(), p = st.pts, n = st.n;
     const which = (y) => { // העמוד של הנקודה; ברווח שבין עמודים: הקרוב
       let best = null, bd = Infinity;
@@ -2138,7 +2139,8 @@
     }
     const S = computeSelection(P);
     if (!S.items.length) return;
-    sel = S.items.length === 1 && S.items[0].img ? Object.assign(makeSel(S.items), { part: S.part }) : S;
+    // חלק מטקסט מוקלד: הבחירה נשארת בצורת הלאסו (ולא מסגרת סביב כל הטקסט), והצבע רק לאותיות שבפנים
+    sel = S.items.length === 1 && S.items[0].img && !S.part.size ? makeSel(S.items) : S;
     updateUI();
     drawSelOverlay();
   }
@@ -6056,6 +6058,15 @@
     if (curPage !== pid || loading) return;
     if (busy() || penIsDown) { setTimeout(() => shiftInf(pid, dx, dy), 300); return; }
     const pg = curPg();
+    shiftContent(dx, dy);
+    PAGE_W += dx; PAGE_H += dy; pg.w = PAGE_W; pg.h = PAGE_H;
+    saveRec('notebooks', curNb);
+    view.ox -= dx * view.s; view.oy -= dy * view.s;
+    invalidateCache(); clampView(); render();
+  }
+  // מזיז את כל התוכן של העמוד הפתוח (גם בהיסטוריית הביטול) ושומר
+  function shiftContent(dx, dy) {
+    if (!dx && !dy) return;
     clearSelection(); shapeEdit = null;
     const memo = new Map();
     const mv = (it) => {
@@ -6073,13 +6084,36 @@
     };
     strokes = strokes.map(mv); images = images.map(mv);
     for (const a of undoStack.concat(redoStack)) { a.add = a.add.map(mv); a.remove = a.remove.map(mv); }
-    PAGE_W += dx; PAGE_H += dy; pg.w = PAGE_W; pg.h = PAGE_H;
-    saveRec('notebooks', curNb);
     const all = strokes.concat(images);
     if (all.length) persist(() => DB.put(all));
     pageDirty = true; saveUndoSoon();
-    view.ox -= dx * view.s; view.oy -= dy * view.s;
-    invalidateCache(); clampView(); render();
+  }
+  // החזרת דף לגודל רגיל: הכתב עובר לתוך הדף הרגיל (צמוד לימין-למעלה אם הוא גדול ממנו); מה שלא נכנס מוסתר, לא נמחק
+  async function normalSize() {
+    const pg = curPg();
+    if (!pg || busy() || loading) return;
+    const base = baseH(pg);
+    if (!pg.inf && PAGE_W <= PAGE_W0 && PAGE_H <= base) { toast('הדף כבר בגודל רגיל'); return; }
+    let b0 = Infinity, b1 = Infinity, b2 = -Infinity, b3 = -Infinity;
+    for (const st of strokes.concat(images)) { const b = st.bbox; if (!b) continue; b0 = Math.min(b0, b[0]); b1 = Math.min(b1, b[1]); b2 = Math.max(b2, b[2]); b3 = Math.max(b3, b[3]); }
+    let dx = 0, dy = 0;
+    if (b2 > b0 - 1) {
+      const m = GRID, snap = (v) => Math.round(v / GRID) * GRID;
+      if (b2 - b0 > PAGE_W0 - 2 * m) dx = snap(PAGE_W0 - m - b2);
+      else if (b2 > PAGE_W0 - m) dx = snap(PAGE_W0 - m - b2);
+      else if (b0 < m) dx = snap(m - b0);
+      if (b3 - b1 > base - 2 * m || b1 < m) dy = snap(m - b1);
+      else if (b3 > base - m) dy = snap(base - m - b3);
+      if ((b2 - b0 > PAGE_W0 - 2 * m || b3 - b1 > base - 2 * m) &&
+        !await dialog({ title: 'חלק מהכתב גדול מדף רגיל ולא ייכנס.\nהוא לא יימחק: אם תדליק שוב "דף אינסופי" הוא יחזור.', ok: 'החזרה לגודל רגיל' })) return;
+    }
+    if (curPg() !== pg) return;
+    shiftContent(dx, dy);
+    delete pg.inf; delete pg.w; delete pg.h; delete pg.grow;
+    PAGE_W = PAGE_W0; PAGE_H = base;
+    saveRec('notebooks', curNb);
+    view.s = clampScale(view.s); invalidateCache(); clampView(); render(); updateUI();
+    toast('הדף חזר לגודל רגיל');
   }
   function toggleInf() {
     const pg = curPg();
@@ -6605,6 +6639,7 @@
     $('#darkBtn').classList.toggle('on', settings.dark);
     $('#growBtn').classList.toggle('on', !!(curPg() && curPg().grow));
     $('#infBtn').classList.toggle('on', !!(curPg() && curPg().inf));
+    $('#crossBtn').classList.toggle('on', settings.cross);
     $('#fingerBtn').textContent = 'ציור באצבע: ' + FINGER_NAMES[settings.finger];
     $('#contBtn').classList.toggle('on', settings.continuous);
     $('#favBtn').classList.toggle('on', !!(curPg() && curPg().fav));
@@ -6652,6 +6687,11 @@
       toast(settings.continuous ? 'גלילה רציפה: העמודים אחד אחרי השני' : 'עמוד אחד בכל פעם');
     } else if (cmd === 'fav') { const pg = curPg(); if (pg) { pg.fav = !pg.fav; saveRec('notebooks', curNb); toast(pg.fav ? 'העמוד נוסף למועדפים ★' : 'העמוד הוסר מהמועדפים'); } }
     else if (cmd === 'inf') toggleInf();
+    else if (cmd === 'normal') normalSize();
+    else if (cmd === 'cross') {
+      settings.cross = !settings.cross; saveSettings(); updateUI();
+      toast(settings.cross ? 'קו שעובר לעמוד הבא נשמר בשני העמודים' : 'קו נשאר רק בעמוד שבו התחיל');
+    }
     else if (cmd === 'finger') {
       settings.finger = { auto: 'on', on: 'off', off: 'auto' }[settings.finger];
       saveSettings();
