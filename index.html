@@ -31,6 +31,12 @@
     <button class="tool" data-tool="lasso" title="לאסו" aria-label="לאסו">
       <svg viewBox="0 0 24 24"><path d="M12 4c4.4 0 8 2.2 8 5s-3.6 5-8 5-8-2.2-8-5 3.6-5 8-5z" stroke-dasharray="3 2.4"/><path d="M7.5 13.2c-1.6 1-1.4 3 .6 3.2 M8 16.4c0 1.6-1.2 3-3 3.6"/></svg>
     </button>
+    <button class="tool" data-tool="shape" title="צורות" aria-label="צורות">
+      <svg viewBox="0 0 24 24"><path d="M3.5 3.5h8v8h-8z"/><circle cx="16.5" cy="16.5" r="4.5"/></svg>
+    </button>
+    <button class="tool" data-tool="laser" title="מצביע לייזר" aria-label="מצביע לייזר">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><path d="M12 3v3.5 M12 17.5V21 M3 12h3.5 M17.5 12H21 M5.6 5.6l2.3 2.3 M16.1 16.1l2.3 2.3"/></svg>
+    </button>
   </div>
   <div class="group" id="selGroup" hidden>
     <button id="selCopy" title="העתקת הבחירה" aria-label="העתקת הבחירה">
@@ -107,7 +113,7 @@
   <button data-cmd="sums">סיכומים במחברת</button>
   <button data-cmd="ask">שאלה על המחברת (Gemini)</button>
   <button data-cmd="aihist">היסטוריית Gemini</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.13</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.14</div>
   <button data-cmd="pdfExport">ייצוא ל-PDF</button>
   <div class="menu-sep"></div>
   <button data-cmd="fit">התאמה לרוחב המסך</button>
@@ -120,6 +126,7 @@
   <div class="seg">
     <button data-ptype="felt">כדורי</button>
     <button data-ptype="fountain">נובע</button>
+    <button data-ptype="fine">נובע דק</button>
     <button data-ptype="brush">מכחול</button>
     <button data-ptype="pencil">עיפרון</button>
   </div>
@@ -140,6 +147,17 @@
     <button data-lmode="cut">חיתוך בגבול</button>
     <button data-lmode="whole">קו שלם</button>
   </div>
+</div>
+<div id="shapeMenu" class="pop" hidden>
+  <div class="seg">
+    <button data-shape="line">קו</button>
+    <button data-shape="arrow">חץ</button>
+    <button data-shape="rect">מלבן</button>
+    <button data-shape="ellipse">עיגול</button>
+    <button data-shape="tri">משולש</button>
+  </div>
+  <label class="toggle"><span>יישור (זווית ישרה, ריבוע, עיגול)</span><input type="checkbox" id="shapeSnap"></label>
+  <label class="toggle"><span>צורה בהחזקת העט בסוף הקו</span><input type="checkbox" id="holdShape"></label>
 </div>
 <div id="colorEdit" class="pop" hidden>
   <button data-cedit="del" class="wide">מחיקת הצבע</button>
