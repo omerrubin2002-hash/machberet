@@ -104,7 +104,9 @@
   <button data-cmd="pdfAdd">הוספת עמודים מקובץ PDF</button>
   <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
   <button data-cmd="recs">הקלטות במחברת</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 40</div>
+  <button data-cmd="sums">סיכומים במחברת</button>
+  <button data-cmd="ask">שאלה על המחברת (Gemini)</button>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 41</div>
   <button data-cmd="pdfExport">ייצוא ל-PDF</button>
   <div class="menu-sep"></div>
   <button data-cmd="fit">התאמה לרוחב המסך</button>
@@ -235,12 +237,26 @@
     </div>
   </div>
 </div>
+<div id="sumPanel" hidden>
+  <div class="sp-head" id="spHead">
+    <span class="sp-title" id="spTitle">סיכום</span>
+    <button id="spMin" aria-label="הקטנה">–</button>
+    <button id="spClose" aria-label="סגירה">×</button>
+  </div>
+  <div class="ai-body sp-body" id="spBody"></div>
+  <div class="sp-btns">
+    <button id="spPaste">הדבקה לדף</button>
+    <button id="spCopy">העתקה</button>
+    <span class="sp-hint">אפשר לסמן רק חלק</span>
+  </div>
+</div>
 <div id="aiDlg" hidden>
   <div class="dlg-box">
     <div class="dlg-title" id="aiTitle">הסבר</div>
     <div class="ai-body" id="aiBody"></div>
     <div class="dlg-btns">
       <button class="ok" id="aiRetry" hidden>נסה שוב</button>
+      <button id="aiPin" hidden>פתיחה ליד הדף</button>
       <button id="aiCopy" hidden>העתקה</button>
       <button id="aiClose">סגירה</button>
     </div>
