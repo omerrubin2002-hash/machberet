@@ -407,6 +407,66 @@
   }
   // תמונת עמוד PDF מלא: עד ~7 מיליון פיקסלים (בערך רזולוציית המסך), עד 6 עמודים בזיכרון.
   // בזום, החלק שעל המסך מצויר חד בנפרד (bgDetail), אז אין צורך בתמונה ענקית של כל העמוד.
+  // ===================== מדידת מהירות (זמני, לבדיקה; "..." ← מדידת מהירות) =====================
+  // מציג מה לוקח זמן בזמן גלילה. כל המספרים במילישניות. מסגרת "איטית" = יותר מ-50ms בין ציורים.
+  const perf = { on: false, t: new Map(), frames: 0, slow: 0, maxGap: 0, long: 0, longMax: 0, last: 0, el: null };
+  function perfAdd(name, ms) {
+    let r = perf.t.get(name);
+    if (!r) perf.t.set(name, (r = { n: 0, sum: 0, max: 0 }));
+    r.n++; r.sum += ms; if (ms > r.max) r.max = ms;
+  }
+  function timed(name, fn) {
+    return function (...a) {
+      if (!perf.on) return fn.apply(this, a);
+      const t0 = performance.now();
+      try { return fn.apply(this, a); } finally { perfAdd(name, performance.now() - t0); }
+    };
+  }
+  render = timed('ציור מלא', render);
+  drawFromCache = timed('ציור מהתמונה השמורה', drawFromCache);
+  drawOthers = timed('ציור עמודים שכנים', drawOthers);
+  otherCache = timed('בניית תמונת עמוד שכן', otherCache);
+  buildCache = timed('בניית תמונת העמוד', buildCache);
+  thumbCanvas = timed('תמונה מוקטנת', thumbCanvas);
+  try {
+    new PerformanceObserver((l) => {
+      if (!perf.on) return;
+      for (const e of l.getEntries()) { perf.long++; if (e.duration > perf.longMax) perf.longMax = e.duration; }
+    }).observe({ type: 'longtask' });
+  } catch (e) { /* לא נתמך */ }
+  function perfFrame(t) {
+    if (!perf.on) return;
+    if (perf.last) { const g = t - perf.last; perf.frames++; if (g > 50) perf.slow++; if (g > perf.maxGap) perf.maxGap = g; }
+    perf.last = t;
+    requestAnimationFrame(perfFrame);
+  }
+  function perfShow() {
+    if (!perf.on) return;
+    const ver = ($('#verLabel') || {}).textContent || '';
+    const L = [ver + ' · מסך ' + W + '×' + H + ' · dpr ' + dpr + ' · גלילה רציפה: ' + (settings.continuous ? 'כן' : 'לא') +
+      ' · קווים בעמוד: ' + strokes.length + ' · PDF בזיכרון: ' + bgCache.size,
+      'מסגרות איטיות: ' + perf.slow + ' מתוך ' + perf.frames + ' · הכי ארוכה: ' + Math.round(perf.maxGap),
+      'משימות ארוכות: ' + perf.long + ' · הכי ארוכה: ' + Math.round(perf.longMax)];
+    for (const [k, r] of perf.t) L.push(k + ': ' + r.n + ' פעמים · ממוצע ' + (r.sum / r.n).toFixed(1) + ' · מקס ' + Math.round(r.max));
+    perf.el.textContent = L.join('\n');
+    setTimeout(perfShow, 500);
+  }
+  function perfToggle() {
+    perf.on = !perf.on;
+    if (!perf.el) {
+      perf.el = document.createElement('div');
+      Object.assign(perf.el.style, { position: 'fixed', top: '70px', left: '8px', zIndex: '60', pointerEvents: 'none', whiteSpace: 'pre',
+        font: '12px/1.45 system-ui, sans-serif', background: 'rgba(0,0,0,0.75)', color: '#fff', padding: '8px 10px', borderRadius: '10px', direction: 'rtl' });
+      document.body.appendChild(perf.el);
+    }
+    perf.el.hidden = !perf.on;
+    if (!perf.on) return;
+    perf.t.clear();
+    Object.assign(perf, { frames: 0, slow: 0, maxGap: 0, long: 0, longMax: 0, last: 0 });
+    requestAnimationFrame(perfFrame);
+    perfShow();
+  }
+
   const BG_KEEP = 6, bgCache = new Map(), bgQueue = [];
   let bgBusy = false, bgTimer = 0;
   function bgMaxPx(pg) { return Math.max(64, Math.min(4096, Math.sqrt(7e6 * PAGE_W / pg.bg.h))); }
@@ -452,7 +512,9 @@
       c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      const pt0 = performance.now();
       await page.render({ canvasContext: g, viewport: vp }).promise;
+      if (perf.on) perfAdd('PDF עמוד שלם ' + c.width + 'px', performance.now() - pt0);
       if (e.c) e.c.width = 0;
       e.c = c; e.w = c.width;
     } catch (err) { console.error(err); e.err = true; }
@@ -502,7 +564,9 @@
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       const task = page.render({ canvasContext: g, viewport: vp, transform: [1, 0, 0, 1, -x0 * a, -y0 * a] });
       detailTask = task;
+      const pt0 = performance.now();
       await task.promise;
+      if (perf.on) perfAdd('PDF חלק חד (זום)', performance.now() - pt0);
       if (detailTask !== task) return;
       detailTask = null;
       if (bgDetail) bgDetail.c.width = 0;
@@ -3469,6 +3533,8 @@
       n2.textContent = d.manual ? 'הגיבוי האוטומטי כבוי. בלי אינטרנט, גיבוי שנעשה בלחיצה נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.' : 'גיבוי אוטומטי כשיש שינויים (עד פעם ב-10 דקות, רק כשלא כותבים), ובכל פתיחה של הספרייה. בלי אינטרנט הגיבוי נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.';
       libBody.appendChild(n2);
     }
+    secTitle('אודות');
+    card([row('המחברת שלי', '', Object.assign(document.createElement('span'), { textContent: ($('#verLabel') || {}).textContent || '' }))]);
   }
 
   // ----- פעולות -----
@@ -4848,7 +4914,8 @@
     if (btn.dataset.paper) return; // סוג דף: מטופל באריחים, והתפריט נשאר פתוח כדי לראות את השינוי
     const cmd = btn.dataset.cmd;
     closeMenu();
-    if (cmd === 'fit') { fitWidth(); render(); }
+    if (cmd === 'perf') perfToggle();
+    else if (cmd === 'fit') { fitWidth(); render(); }
     else if (cmd === 'cont') {
       settings.continuous = !settings.continuous; saveSettings();
       others.clear(); clampView(); render();
