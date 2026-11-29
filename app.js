@@ -649,7 +649,11 @@
   }
 
   // רקע הדף לפי הסוג (ריק / שורות / משבצות), בתחום הנראה בלבד
-  function drawPaper(ctx, type, dark, lw, vx0, vy0, vx1, vy1) {
+  // גודל משבצת לכל עמוד (pg.gs ביחידות דף; ריק = 25 = ~5.25 מ"מ ב-A4)
+  const validGs = (v) => typeof v === 'number' && v >= 8 && v <= 120 && isFinite(v);
+  const gsOf = (pg) => (pg && validGs(pg.gs) ? pg.gs : GRID);
+  function drawPaper(ctx, type, dark, lw, vx0, vy0, vx1, vy1, gs) {
+    const G = gs || GRID;
     const P = dark ? PAPER.dark : PAPER.light;
     ctx.globalAlpha = 1;
     ctx.fillStyle = P.page;
@@ -703,11 +707,11 @@
       }
       return;
     }
-    for (let x = Math.ceil(vx0 / GRID) * GRID; x <= vx1; x += GRID) {
+    for (let x = Math.ceil(vx0 / G) * G; x <= vx1; x += G) {
       if (x <= 0 || x >= PAGE_W) continue;
       ctx.moveTo(x, vy0); ctx.lineTo(x, vy1);
     }
-    for (let y = Math.ceil(vy0 / GRID) * GRID; y <= vy1; y += GRID) {
+    for (let y = Math.ceil(vy0 / G) * G; y <= vy1; y += G) {
       if (y <= 0 || y >= PAGE_H) continue;
       ctx.moveTo(vx0, y); ctx.lineTo(vx1, y);
     }
@@ -717,7 +721,7 @@
 
   // דף + קווים, בתחום הנראה בלבד
   function drawPage(ctx, gridLW, vx0, vy0, vx1, vy1) {
-    drawPaper(ctx, curType, settings.dark, gridLW, vx0, vy0, vx1, vy1);
+    drawPaper(ctx, curType, settings.dark, gridLW, vx0, vy0, vx1, vy1, gsOf(curPg()));
     drawBg(ctx, curPg(), ctx === mctx ? [vx0, vy0, vx1, vy1] : null);
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, PAGE_W, PAGE_H); ctx.clip();
@@ -802,7 +806,7 @@
     const g = c.getContext('2d');
     g.setTransform(cs, 0, 0, cs, 0, 0);
     withH(o.h, () => {
-      drawPaper(g, o.pg.type, settings.dark, dpr / cs, 0, 0, PAGE_W, o.h);
+      drawPaper(g, o.pg.type, settings.dark, dpr / cs, 0, 0, PAGE_W, o.h, gsOf(o.pg));
       drawBg(g, o.pg);
       g.save(); g.beginPath(); g.rect(0, 0, PAGE_W, o.h); g.clip();
       for (const im of info.images) drawImg(g, im);
@@ -831,7 +835,7 @@
       if (info.strokes && !info.cache) scheduleWarm(400);
       const ly0 = Math.max(0, vy0 - o.rel), ly1 = Math.min(o.h, vy1 - o.rel);
       withH(o.h, () => {
-        drawPaper(ctx, o.pg.type, settings.dark, 1 / s, vx0, ly0, vx1, ly1);
+        drawPaper(ctx, o.pg.type, settings.dark, 1 / s, vx0, ly0, vx1, ly1, gsOf(o.pg));
         drawBg(ctx, o.pg);
         if (!info.strokes) return;
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, PAGE_W, o.h); ctx.clip();
@@ -1304,7 +1308,7 @@
   // הצורה נשמרת כקו רגיל (נקודות בלחץ אחיד), כך שמחק, לאסו, גיבוי ו-PDF עובדים כרגיל. st.shape רק בזיכרון (לידיות).
   const HOLD_MS = 550;
   let holdTimer = 0;
-  const sq = (v) => String(Math.round(v / GRID * 10) / 10); // יחידות דף → משבצות
+  const sq = (v) => String(Math.round(v / gsOf(curPg()) * 10) / 10); // יחידות דף → משבצות (של העמוד הזה)
   function shapePoly(sh, size) {
     const p = sh.p;
     switch (sh.k) {
@@ -1382,7 +1386,16 @@
       return sq(Math.hypot(p[2] - p[0], p[3] - p[1])) + ' משבצות · ' + deg + '°';
     }
     const b = polyBox(p);
-    return sq(b[2] - b[0]) + ' × ' + sq(b[3] - b[1]) + ' משבצות';
+    let t = sq(b[2] - b[0]) + ' × ' + sq(b[3] - b[1]) + ' משבצות';
+    if (sh.k === 'tri') { // הזוויות של המשולש
+      const ang = (j) => {
+        const J = [p[j * 2], p[j * 2 + 1]], A = [p[((j + 1) % 3) * 2], p[((j + 1) % 3) * 2 + 1]], B = [p[((j + 2) % 3) * 2], p[((j + 2) % 3) * 2 + 1]];
+        let d = Math.abs(Math.atan2(A[1] - J[1], A[0] - J[0]) - Math.atan2(B[1] - J[1], B[0] - J[0]));
+        return Math.round(Math.min(d, Math.PI * 2 - d) * 180 / Math.PI);
+      };
+      t += ' · ' + ang(0) + '° ' + ang(1) + '° ' + ang(2) + '°';
+    }
+    return t;
   }
   // ידיות: פינות המלבן החוסם (מלבן/עיגול), או נקודות השליטה (קו, חץ, משולש, מרובע)
   function shapeHandles(sh) {
@@ -1459,11 +1472,26 @@
   // הקשה על צורה קיימת (בכלי הצורות או בלאסו): מופיעות הידיות שלה
   function editShapeAt(x, y) {
     const R = 14 / view.s;
+    let best = null, area = Infinity;
     for (let i = strokes.length - 1; i >= 0; i--) {
       const st = strokes[i];
-      if (st.shape && hitStrokeSeg(st, x, y, x, y, R)) { shapeEdit = { st }; drawShapeHandles(); return true; }
+      if (!st.shape) continue;
+      if (hitStrokeSeg(st, x, y, x, y, R)) { best = st; break; } // על הקו
+      if (st.shape.k !== 'line' && st.shape.k !== 'arrow') { // בתוך צורה סגורה: הקטנה ביותר
+        const poly = shapePoly(st.shape, st.size);
+        if (ptInPoly(x, y, poly)) { const b = polyBox(poly), a = (b[2] - b[0]) * (b[3] - b[1]); if (a < area) { area = a; best = st; } }
+      }
     }
-    return false;
+    if (!best) return false;
+    shapeEdit = { st: best }; drawShapeHandles();
+    return true;
+  }
+  function ptInPoly(x, y, P) {
+    let inside = false;
+    for (let i = 0, j = P.length - 2; i < P.length; j = i, i += 2) {
+      if ((P[i + 1] > y) !== (P[j + 1] > y) && x < (P[j] - P[i]) * (y - P[i + 1]) / (P[j + 1] - P[i + 1]) + P[i]) inside = !inside;
+    }
+    return inside;
   }
   const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t });
   function moveShapeHandle(x, y) {
@@ -1498,7 +1526,7 @@
     shapeLive = null;
     overlayDirty = true; clearOverlay();
     const b = S.st ? polyBox(S.st.shape.p) : [0, 0, 0, 0];
-    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 8) { editShapeAt(S.x0, S.y0); return; } // הקשה בלי גרירה: עריכת צורה קיימת
+    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 16) { editShapeAt(S.x0, S.y0); return; } // הקשה בלי גרירה: עריכת צורה קיימת
     commit({ add: [S.st], remove: [] });
     shapeEdit = { st: S.st };
     render();
@@ -2368,8 +2396,9 @@
   const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
   async function gemini(req, ms) {
     try { return await gemini2(req, ms, aiModel()); } catch (e) {
-      if (!(e && (e.ai === 'quota' || e.ai === 'busy')) || aiModel() === GEMINI_FALLBACK) throw e;
-      toast(e.ai === 'quota' ? 'המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK : aiModel() + ' עמוס, עובר ל-' + GEMINI_FALLBACK);
+      if (!(e && (e.ai === 'quota' || e.ai === 'busy' || e.ai === 'slow')) || aiModel() === GEMINI_FALLBACK) throw e;
+      toast(e.ai === 'quota' ? 'המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK
+        : aiModel() + (e.ai === 'slow' ? ' איטי מדי' : ' עמוס') + ', עובר ל-' + GEMINI_FALLBACK);
       return gemini2(req, ms, GEMINI_FALLBACK);
     }
   }
@@ -2598,7 +2627,7 @@
         const ctx = all.slice(0, maxT);
         if (ctx) parts.push({ text: ctx });
         parts.push({ text: ASK_PROMPT + (near.length > pages.length ? '\n(נשלחו רק ' + pages.length + ' עמודים מתוך ' + near.length + ', הקרובים לעמוד הפתוח.)' : '') + '\n\nהשאלה: ' + q.trim() });
-        try { text = await gemini({ contents: [{ role: 'user', parts }] }, 300000); break; } catch (e) {
+        try { text = await gemini({ contents: [{ role: 'user', parts }] }, 180000); break; } catch (e) {
           if (!(e && e.ai === 'bad') || maxP === 2 || maxT === 0) throw e;
           if (token === aiToken) toast('הבקשה גדולה מדי, שולח פחות עמודים…');
         }
@@ -3832,7 +3861,7 @@
     const wasDark = inkDark;
     inkDark = false; // תמונה מוקטנת תמיד בהירה
     try {
-      drawPaper(g, pg.type, false, 0.8 / k, 0, 0, PAGE_W, PAGE_H);
+      drawPaper(g, pg.type, false, 0.8 / k, 0, 0, PAGE_W, PAGE_H, gsOf(pg));
       drawBg(g, pg);
       g.save();
       g.beginPath(); g.rect(0, 0, PAGE_W, PAGE_H); g.clip();
@@ -3936,6 +3965,7 @@
   function addPage(at) {
     if (!curNb) return;
     const pg = { id: uid(), type: curType };
+    const cp = curPg(); if (cp && cp.gs) pg.gs = cp.gs; // גודל המשבצת עובר לעמוד החדש
     curNb.pages.splice(at, 0, pg);
     saveRec('notebooks', curNb);
     openPage(curNb.id, pg.id).then(() => { if (!pagesPanel.hidden) renderPagesPanel(); });
@@ -3985,6 +4015,28 @@
     saveRec('notebooks', curNb);
     if (!loading) pageDirty = true;
     invalidateCache(); render();
+  }
+  // "..." ← "גודל משבצת": במ"מ (הדף = רוחב A4, 210 מ"מ = 1000 יחידות). חל על העמוד הזה (ועמודים חדשים אחריו)
+  const MM = PAGE_W / 210;
+  async function gridSizeMenu() {
+    const pg = curPg();
+    if (!pg) return;
+    const cur = Math.round(gsOf(pg) / MM * 100) / 100;
+    const r = await dialog({
+      title: 'גודל משבצת (במ"מ, כמו בדף A4)\nרגיל = 5.25. חל על העמוד הזה ועל עמודים חדשים אחריו.' + (pg.type !== 'grid' ? '\n(רואים את זה בדף משבצות)' : ''),
+      input: String(cur), placeholder: 'למשל 5', ok: 'שמירה',
+      seg: [['4', '4'], ['5', '5'], ['5.25', 'רגיל'], ['7', '7'], ['10', '10']], segVal: '',
+    });
+    if (!r) return;
+    let mm = parseFloat(String(r.seg && r.text.trim() === String(cur) ? r.seg : r.text).replace(',', '.'));
+    if (!(mm > 0)) return;
+    const gs = Math.round(Math.max(8, Math.min(120, mm * MM)) * 100) / 100;
+    if (Math.abs(gs - GRID) < 0.01) delete pg.gs; else pg.gs = gs;
+    saveRec('notebooks', curNb);
+    if (!loading) pageDirty = true;
+    for (const o of others.values()) o.cache = null;
+    invalidateCache(); render();
+    toast('משבצת: ' + Math.round(gs / MM * 100) / 100 + ' מ"מ');
   }
   function applyDark() {
     inkDark = settings.dark;
@@ -4671,6 +4723,7 @@
     const now = Date.now(), pages = [];
     for (const pg of nb.pages) {
       const np = { id: uid(), type: pg.type };
+      if (pg.gs) np.gs = pg.gs;
       if (pg.grow) np.grow = true;
       if (pg.h) np.h = pg.h;
       if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
@@ -4918,6 +4971,7 @@
         const np = { id: p.id, type: PAPER_TYPES.includes(p.type) ? p.type : 'grid' };
         if (p.fav) np.fav = true;
         if (p.grow) np.grow = true;
+        if (validGs(p.gs)) np.gs = +p.gs;
         // עמוד PDF: הפניה לקובץ (שנמצא בגיבוי, או כבר כאן)
         if (p.bg) {
           const b = p.bg;
@@ -5133,17 +5187,21 @@
   // ----- חיבור קבוע: Google Apps Script בחשבון שלי מחזיר טוקן טרי (בלי חלון התחברות, בלי תפוגה) -----
   // הכתובת והקוד הסודי נשמרים רק בהגדרות בטאבלט (לא בקוד: המאגר ציבורי)
   const scriptCfg = () => { const s = settings.drive && settings.drive.script; return s && s.url && s.key ? s : null; };
+  // רק קוד סודי שגוי (error 'key') = "צריך להדביק שוב". תשובה לא תקינה (דף שגיאה זמני של Google, רשת שעוד לא
+  // התעוררה אחרי פתיחה) = ניסיון חוזר לבד, בלי הודעה מפחידה. קודם כל תקלה כזו הציגה "החיבור הקבוע לא ענה".
   async function scriptToken() {
     const s = scriptCfg();
-    let r;
-    try {
-      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key }), cache: 'no-store', redirect: 'follow' });
-    } catch (e) { throw new Error('script net'); }
-    if (!r.ok) throw new Error('script ' + r.status);
-    let j = null;
-    try { j = await r.json(); } catch (e) { /* דף HTML = הסקריפט לא מאושר */ }
-    if (!j || !j.token) throw needAuth();
-    setToken(j.token, 1800); // הטוקן של הסקריפט תקף עד שעה; מבקשים חדש אחרי חצי שעה
+    for (let i = 0; ; i++) {
+      let r = null, j = null;
+      try {
+        r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key }), cache: 'no-store', redirect: 'follow' });
+        if (r.ok) j = await r.json().catch(() => null);
+      } catch (e) { /* רשת */ }
+      if (j && j.token) { setToken(j.token, 1800); return; } // הטוקן של הסקריפט תקף עד שעה; מבקשים חדש אחרי חצי שעה
+      if (j && j.error === 'key') throw needAuth();
+      if (i >= 2) throw new Error('script ' + (r ? r.status : 'net'));
+      await new Promise((res) => setTimeout(res, i ? 6000 : 2500));
+    }
   }
   // קוד חיבור = base64 של {u: כתובת הסקריפט, k: קוד סודי}. מתקבל כקישור (#drivelink=...) או בהדבקה
   function parseDriveLink(text) {
@@ -5914,7 +5972,7 @@
           }
         }
         const Hpt = H * k, page = doc.addPage([PAGE_W * k, Hpt]);
-        withH(H, () => drawPaper(pdfPaperCtx(P, page, k, Hpt), pg.type, false, 0.8, 0, 0, PAGE_W, H));
+        withH(H, () => drawPaper(pdfPaperCtx(P, page, k, Hpt), pg.type, false, 0.8, 0, 0, PAGE_W, H, gsOf(pg)));
         if (emb) {
           const w0 = emb.width, h0 = emb.height, base = Hpt - (rot % 180 ? w0 : h0);
           const o = rot === 90 ? [0, base + w0, -90] : rot === 180 ? [w0, base + h0, 180] : rot === 270 ? [h0, base, 90] : [0, base, 0];
@@ -6006,6 +6064,7 @@
     else if (cmd === 'sums') sumListMenu();
     else if (cmd === 'ask') askNotebook();
     else if (cmd === 'aihist') aiHistMenu();
+    else if (cmd === 'gridsize') gridSizeMenu();
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
@@ -6979,6 +7038,9 @@
       }
       const nb = lib.notebooks.get(settings.nb);
       if (nb && nbAlive(nb)) await openPage(nb.id, settings.page); else await openLatest();
+      // פתיחת האפליקציה: תמיד מהספרייה הראשית (בקשת המשתמש), המחברת האחרונה פתוחה מאחוריה
+      openLibrary();
+      if (libView !== 'root') go('root');
     } catch (err) { console.error(err); setStatus('⚠ אין גישה לאחסון'); }
   }
   const driveAfter = DRIVE_CLIENT_ID ? readRedirectToken() : '';
