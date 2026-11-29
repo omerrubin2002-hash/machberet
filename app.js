@@ -5177,7 +5177,8 @@
         row('גיבוי אוטומטי', d.manual ? 'כבוי: מגבים רק בלחיצה על "גיבוי עכשיו"' : 'כשיש שינויים, ובכל פתיחה של הספרייה', asw),
         row('הקלטות ב-Drive', (() => {
           let all = 0, up = 0;
-          for (const nb of lib.notebooks.values()) { if (nb.trashed) continue; for (const m of nb.recs || []) { all++; if (d.aud[m.id]) up++; } }
+          // לפי הקלטות (כמו ברשימה), לא לפי חלקים: הקלטה ארוכה/עם השהיה = כמה חלקים
+          for (const nb of lib.notebooks.values()) { if (nb.trashed || !(nb.recs || []).length) continue; for (const g of recGroups(nb)) { all++; if (g.every((m) => d.aud[m.id])) up++; } }
           return all ? up + ' מתוך ' + all + ' עלו (כל הקלטה עולה פעם אחת, הגיבויים רק מפנים אליה)' : 'אין הקלטות';
         })(), document.createElement('span')),
         row('שחזור מגיבוי ב-Drive', 'מוסיף מהגיבוי, לא מוחק את מה שכבר כאן', pill('בחירה', driveRestore)),
