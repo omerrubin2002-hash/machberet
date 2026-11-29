@@ -289,6 +289,20 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 #recDlg .dlg-btns button:disabled { opacity: 0.4; }
 #recDlg button[hidden] { display: none; }
 
+#aiDlg {
+  position: fixed; inset: 0; z-index: 49; background: rgba(0, 0, 0, 0.35);
+  display: grid; place-items: center; padding: 16px;
+}
+#aiDlg[hidden], #aiDlg button[hidden] { display: none; }
+#aiDlg .dlg-box { width: min(560px, 100%); }
+.ai-body { overflow-y: auto; font-size: 16px; line-height: 1.6; -webkit-user-select: text; user-select: text; }
+.ai-body p { margin: 0 0 8px; }
+.ai-body h4 { margin: 12px 0 4px; font-size: 16px; }
+.ai-body ul, .ai-body ol { margin: 0 0 8px; padding-inline-start: 22px; }
+.ai-body code { background: rgba(127, 127, 127, 0.15); border-radius: 4px; padding: 0 4px; }
+.ai-wait { opacity: 0.6; }
+.ai-err { color: #b3261e; }
+
 #pagesBtn { width: auto; min-width: 52px; padding: 0 8px; font: inherit; font-size: 15px; font-variant-numeric: tabular-nums; }
 #pagesBtn span { direction: ltr; unicode-bidi: isolate; }
 
