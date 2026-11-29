@@ -17,6 +17,8 @@
   const PEN_DEFAULT_IDX = { felt: 2, fountain: 2, fine: 2, brush: 3, pencil: 2 };
   const HL_SIZES = [8, 12, 16, 22, 28, 36];
   const HL_DOTS = [6, 8, 10, 12, 14, 16];
+  const TEXT_FS = [12, 15, 19, 24, 32, 42];      // הקלדה: גודל גופן ביחידות דף (משבצת = 25)
+  const TEXT_DOTS = [11, 13, 15, 17, 20, 23];
   const HL_ALPHA = 0.42;
   const BASE_COLORS = ['#1a1a1a', '#1e4fd8', '#d32020', '#138a3a'];
   const HL_COLORS = ['#fdd835', '#7cd65a', '#ff8ac4', '#5ec8f2'];
@@ -86,7 +88,11 @@
     return {
       penColors, hlColors,
       lassoMode: s.lassoMode === 'whole' ? 'whole' : 'cut',
-      tool: ['pen', 'hl', 'eraser', 'lasso', 'shape', 'laser'].includes(s.tool) ? s.tool : 'pen',
+      tool: ['pen', 'hl', 'eraser', 'lasso', 'shape', 'laser', 'text'].includes(s.tool) ? s.tool : 'pen',
+      text: { // הקלדה: גודל וצבע משלה (הצבעים מרשימת העט)
+        color: s.text && typeof s.text.color === 'string' ? s.text.color : BASE_COLORS[0],
+        sizeIdx: s.text && validIdx(s.text.sizeIdx) ? s.text.sizeIdx : 1,
+      },
       shape: {
         kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri', 'etri', 'r45', 'r30'].includes(s.shape.kind) ? s.shape.kind : 'line',
         snap: !(s.shape && s.shape.snap === false),
@@ -134,8 +140,8 @@
     try { localStorage.setItem('machberet.settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
   }
   // הכלי שהגדלים והצבעים בסרגל שייכים לו (עט או מדגש)
-  function inkTool() { return settings.tool === 'pen' || settings.tool === 'hl' ? settings.tool : settings.lastInk; }
-  function ink(k) { return k === 'hl' ? settings.hl : settings.pens[settings.penType]; }
+  function inkTool() { return settings.tool === 'pen' || settings.tool === 'hl' || settings.tool === 'text' ? settings.tool : settings.lastInk; }
+  function ink(k) { return k === 'hl' ? settings.hl : k === 'text' ? settings.text : settings.pens[settings.penType]; }
   function colorList() { return inkTool() === 'hl' ? settings.hlColors : settings.penColors; }
 
   // ===================== אחסון (IndexedDB) =====================
@@ -2249,6 +2255,8 @@
     if (!D.lifted || (D.T.k === 1 && D.T.tx === 0 && D.T.ty === 0)) {
       renderHide = renderExtra = null;
       if (D.lifted) render(); else drawSelOverlay();
+      // כלי ההקלדה: הקשה (בלי גרירה) על טקסט מוקלד שנבחר = עריכה
+      if (!D.lifted && !D.touch && settings.tool === 'text' && sel && isTyped(sel.img)) editTyped(sel.img);
       return;
     }
     const moved = sel.items.map((st) => transformStroke(st, D.T));
@@ -2392,7 +2400,8 @@
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
     if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
-    if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
+    if (sel && isTyped(sel.img)) items.push(['עריכת טקסט', () => editTyped(sel.img)]);
+    else if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     if (sel && scriptCfg()) items.push(['הסבר', explainSelection]);
     if (sel && scriptCfg() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['מתמטיקה לטקסט', mathSelection]);
@@ -2899,6 +2908,114 @@
     updateUI();
   }
 
+  // ===================== הקלדה =====================
+  // הטקסט נשמר כמו טקסט שהומר (תמונה, im.ink), עם im.ink.typed = {fs, color, ax, top}: גודל, צבע ונקודת העיגון.
+  // כך הזזה, שינוי גודל, מחק, לאסו, גיבוי ו-PDF עובדים כמו בתמונה. הקשה בכלי ההקלדה על טקסט מוקלד = עריכה.
+  const textDlg = $('#textDlg'), textArea = $('#textArea');
+  let textResolve = null;
+  function closeTextDlg(v) {
+    textDlg.hidden = true;
+    textArea.blur();
+    const r = textResolve; textResolve = null;
+    if (r) r(v);
+  }
+  function askText(initial, title) {
+    if (textResolve) closeTextDlg(null);
+    $('#textTitle').textContent = title;
+    textArea.value = initial || '';
+    textArea.style.color = '';
+    textDlg.hidden = false;
+    setTimeout(() => { textArea.focus(); const n = textArea.value.length; textArea.setSelectionRange(n, n); }, 60);
+    return new Promise((res) => { textResolve = res; });
+  }
+  $('#textOk').addEventListener('click', () => closeTextDlg(textArea.value));
+  $('#textCancel').addEventListener('click', () => closeTextDlg(null));
+  textDlg.addEventListener('pointerdown', (e) => { if (e.target === textDlg) closeTextDlg(null); });
+  textArea.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeTextDlg(textArea.value); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeTextDlg(null); }
+  });
+  const isRtl = (s) => /[֐-׿]/.test(s) || !/[A-Za-z]/.test(s);
+  // מצייר את הטקסט: עברית צמודה לימין של נקודת העיגון, אנגלית לשמאל; גלישת שורות עד קצה הדף
+  async function typedImage(text, ty) {
+    const fs = ty.fs, gap = Math.ceil(fs * 1.4 / (GRID / 2)) * (GRID / 2), pad = Math.max(2, fs * 0.15);
+    const first = text.split('\n').find((p) => p.trim()) || '', rtl = isRtl(first);
+    const maxW = Math.max(150, rtl ? ty.ax - 10 : PAGE_W - ty.ax - 10);
+    const font = fs + 'px system-ui, "Segoe UI", Roboto, Arial, sans-serif';
+    const m = document.createElement('canvas').getContext('2d');
+    m.font = font;
+    const out = [];
+    for (const para of text.split('\n')) {
+      const r = isRtl(para);
+      if (!para.trim()) { out.push({ t: '', rtl: r }); continue; }
+      let line = '';
+      for (const w of para.split(/\s+/).filter(Boolean)) {
+        const t2 = line ? line + ' ' + w : w;
+        if (line && m.measureText(t2).width > maxW - pad * 2) { out.push({ t: line, rtl: r }); line = w; } else line = t2;
+      }
+      if (line) out.push({ t: line, rtl: r });
+    }
+    while (out.length && !out[out.length - 1].t) out.pop();
+    const cw = Math.min(PAGE_W, Math.max(fs, ...out.map((l) => m.measureText(l.t).width)) + pad * 2), chh = out.length * gap;
+    const K = Math.max(1, Math.min(4, Math.sqrt(14e6 / (cw * chh))));
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(cw * K); c.height = Math.ceil(chh * K);
+    const g = c.getContext('2d');
+    g.scale(K, K);
+    g.font = font; g.fillStyle = ty.color; g.textBaseline = 'alphabetic';
+    out.forEach((l, i) => {
+      g.direction = l.rtl ? 'rtl' : 'ltr'; g.textAlign = l.rtl ? 'right' : 'left';
+      g.fillText(l.t, l.rtl ? cw - pad : pad, (i + 1) * gap - gap * 0.28);
+    });
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
+    const x0 = Math.max(0, Math.min(PAGE_W - cw, rtl ? ty.ax - cw : ty.ax));
+    const box = { cx: x0 + cw / 2, cy: ty.top + chh / 2, iw: cw, ih: chh };
+    return makeImg({
+      id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
+      ink: { text, lang: rtl ? 'he' : 'en', typed: { fs, color: ty.color, ax: ty.ax, top: ty.top }, box, strokes: [] },
+    });
+  }
+  const isTyped = (im) => !!(im && im.ink && im.ink.typed);
+  async function textTap(x, y) {
+    if (x < 0 || y < 0 || x > PAGE_W || y > PAGE_H || viewOnly || loading) return;
+    flushLive();
+    const hit = imageAt(x, y);
+    if (isTyped(hit)) { editTyped(hit); return; }
+    const pg = curPage;
+    const text = await askText('', 'הקלדה');
+    if (!text || !text.trim() || curPage !== pg) return;
+    try {
+      const it = settings.text;
+      const im = await typedImage(text.replace(/\s+$/, ''), { fs: TEXT_FS[it.sizeIdx], color: it.color, ax: x, top: Math.max(0, Math.floor(y / GRID) * GRID) });
+      if (curPage !== pg) return;
+      clearSelection();
+      commit({ add: [im], remove: [] });
+      selectImage(im);
+      render(); updateUI();
+    } catch (err) { console.error(err); info('הטקסט לא נוסף. נסה שוב.'); }
+  }
+  // עריכה: אותו מקום, גודל (גם אם הוגדל/הוקטן ביד), זווית, צבע וגופן
+  async function editTyped(im) {
+    const pg = curPage;
+    const text = await askText(im.ink.text, 'עריכת טקסט');
+    if (text === null || curPage !== pg || !images.includes(im)) return;
+    if (!text.trim()) { // טקסט ריק = מחיקה
+      clearSelection(); commit({ add: [], remove: [im] }); render(); updateUI(); return;
+    }
+    if (text === im.ink.text) return;
+    try {
+      const k = im.ink, b = k.box, ty = k.typed;
+      const n = await typedImage(text.replace(/\s+$/, ''), ty), nb = n.ink.box;
+      const sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+      const lx = (nb.cx - b.cx) * sx, ly = (nb.cy - b.cy) * sy;
+      const m = makeImg(Object.assign(imgRec(n), { cx: im.cx + lx * cs - ly * sn, cy: im.cy + lx * sn + ly * cs, iw: nb.iw * sx, ih: nb.ih * sy, ang: im.ang }));
+      clearSelection();
+      commit({ add: [m], remove: [im] });
+      selectImage(m);
+      render(); updateUI();
+    } catch (err) { console.error(err); info('העריכה לא נשמרה. נסה שוב.'); }
+  }
+
   // ===================== אצבעות: גלילה, זום, והקשות =====================
   const touches = new Map();
   let gesture = null, inertia = 0, tap = null;
@@ -3147,7 +3264,9 @@
       const hit = erase ? null : selHit(x, y);
       if (hit) { startSelDrag(e, x, y, hit); return; }
       clearSelection();
+      if (settings.tool === 'text' && !erase) { render(); return; } // הקשה ראשונה מחוץ לטקסט רק מבטלת את הבחירה
     }
+    if (settings.tool === 'text' && !erase) { textTap(x, y); return; }
     if (erase) {
       eraseState = {
         pointerId: e.pointerId, lx: x, ly: y, removedOrig: new Map(), added: new Map(),
@@ -3256,6 +3375,7 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); if (undoPid) saveUndoNow(); } });
 
   document.addEventListener('keydown', (e) => {
+    if (!$('#textDlg').hidden || !$('#triDlg').hidden) return; // הקלדה בחלון
     if (!dlg.hidden || !library.hidden) {
       if (e.key === 'Escape') { if (!dlg.hidden) closeDialog(null); else closeLibrary(); }
       return;
@@ -3285,13 +3405,14 @@
 
   function fillSizes(el, kind, onPick) {
     el.textContent = '';
-    (kind === 'hl' ? HL_DOTS : PEN_DOTS).forEach((px, i) => {
+    (kind === 'hl' ? HL_DOTS : kind === 'text' ? TEXT_DOTS : PEN_DOTS).forEach((px, i) => {
       const b = document.createElement('button');
       b.className = 'size';
       b.setAttribute('aria-label', 'גודל ' + (i + 1));
       const d = document.createElement('span');
       d.className = 'dot';
-      d.style.width = d.style.height = px + 'px';
+      if (kind === 'text') { d.className = 'tdot'; d.textContent = 'א'; d.style.fontSize = px + 'px'; } // הקלדה: אות בגודל הגופן
+      else d.style.width = d.style.height = px + 'px';
       if (kind === 'hl') d.style.borderRadius = '3px';
       b.appendChild(d);
       b.addEventListener('click', () => onPick(i));
@@ -3302,7 +3423,8 @@
     const it = ink(k);
     [...el.children].forEach((b, i) => {
       b.classList.toggle('active', showActive && i === it.sizeIdx);
-      b.firstChild.style.background = it.color;
+      if (k === 'text') b.firstChild.style.color = it.color;
+      else b.firstChild.style.background = it.color;
       b.firstChild.style.opacity = k === 'hl' ? 0.65 : 1;
     });
   }
@@ -3511,19 +3633,101 @@
   }));
   // משולש בגודל מדויק (במשבצות): נוצר באמצע המסך, עם ידיות
   const TRI_KINDS = [['tri', 'שווה שוקיים'], ['etri', 'שווה צלעות'], ['rtri', 'ישר זווית'], ['r45', '45°'], ['r30', '30°-60°']];
+  // חלון משלו עם תצוגה מקדימה חיה (מתעדכנת בכל שינוי סוג/מספר), כולל המידות והזוויות
+  const TRI_LABELS = { tri: ['בסיס', 'גובה'], etri: ['צלע'], rtri: ['ניצב אופקי', 'ניצב אנכי'], r45: ['ניצב'], r30: ['ניצב קצר'] };
+  const triDlg = $('#triDlg'), triA = $('#triA'), triB = $('#triB'), triC = $('#triC');
+  let triKind = 'etri', triResolve = null;
+  const triNum = (el) => { const v = parseFloat(String(el.value).replace(',', '.')); return v > 0 && v <= 60 ? v : 0; };
+  const triDims = (kind, a, b) => kind === 'etri' ? [a, a * Math.sqrt(3) / 2] : kind === 'r45' ? [a, a] : kind === 'r30' ? [a * Math.sqrt(3), a] : [a, b];
+  function triPts(kind, a, b) { // נקודות במשבצות (בלי הצמדה)
+    const [bw, bh] = triDims(kind, a, b);
+    const snap = settings.shape.snap; settings.shape.snap = false;
+    const sh = buildShape(kind, 0, 0, bw, bh);
+    settings.shape.snap = snap;
+    return sh.p;
+  }
+  TRI_KINDS.forEach(([k, label]) => {
+    const btn = document.createElement('button');
+    btn.textContent = label; btn.dataset.k = k;
+    btn.addEventListener('click', () => { triKind = k; triUpdate(); });
+    $('#triKinds').appendChild(btn);
+  });
+  function triUpdate() {
+    $('#triKinds').querySelectorAll('button').forEach((x) => x.classList.toggle('active', x.dataset.k === triKind));
+    const L = TRI_LABELS[triKind];
+    $('#triLa').textContent = L[0];
+    $('#triBL').hidden = L.length < 2;
+    if (L[1]) $('#triLb').textContent = L[1];
+    const a = triNum(triA), b = L.length > 1 ? triNum(triB) : a;
+    $('#triOk').disabled = !(a && b);
+    // ציור
+    const r = triC.getBoundingClientRect(), w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (triC.width !== w || triC.height !== h) { triC.width = w; triC.height = h; }
+    const c = triC.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = '#fff'; c.fillRect(0, 0, w, h);
+    if (!(a && b) || !w || !h) { $('#triInfo').textContent = 'כותבים מספר (במשבצות)'; return; }
+    const p = triPts(triKind, a, b), [bw, bh] = triDims(triKind, a, b);
+    const M = 34, sc = Math.min((r.width - M * 2) / bw, (r.height - M * 2) / bh); // פיקסלים למשבצת
+    const ox = (r.width - bw * sc) / 2, oy = (r.height - bh * sc) / 2;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (sc >= 6) { // משבצות
+      c.strokeStyle = '#e3e6ea'; c.lineWidth = 1; c.beginPath();
+      for (let gx = ox % sc; gx < r.width; gx += sc) { c.moveTo(gx, 0); c.lineTo(gx, r.height); }
+      for (let gy = oy % sc; gy < r.height; gy += sc) { c.moveTo(0, gy); c.lineTo(r.width, gy); }
+      c.stroke();
+    }
+    const P = [0, 1, 2].map((j) => [ox + p[j * 2] * sc, oy + p[j * 2 + 1] * sc]);
+    const col = ink(inkTool() === 'hl' ? 'hl' : 'pen').color;
+    c.strokeStyle = col; c.lineWidth = 2.2; c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(P[0][0], P[0][1]); c.lineTo(P[1][0], P[1][1]); c.lineTo(P[2][0], P[2][1]); c.closePath(); c.stroke();
+    const cx = (P[0][0] + P[1][0] + P[2][0]) / 3, cy = (P[0][1] + P[1][1] + P[2][1]) / 3;
+    const fmt = (v) => String(Math.round(v * 10) / 10);
+    c.font = '13px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.direction = 'ltr';
+    const tag = (t, x, y, color) => { // תווית עם רקע לבן
+      const tw = c.measureText(t).width + 8;
+      c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(x - tw / 2, y - 9, tw, 18);
+      c.fillStyle = color; c.fillText(t, x, y);
+    };
+    const angs = [];
+    for (let j = 0; j < 3; j++) { // צלעות: אורך באמצע, מחוץ למשולש
+      const A = P[j], B = P[(j + 1) % 3], mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+      const len = Math.hypot(p[((j + 1) % 3) * 2] - p[j * 2], p[((j + 1) % 3) * 2 + 1] - p[j * 2 + 1]);
+      const dx = mx - cx, dy = my - cy, dl = Math.hypot(dx, dy) || 1;
+      tag(fmt(len), mx + dx / dl * 16, my + dy / dl * 16, '#333');
+    }
+    for (let j = 0; j < 3; j++) { // זוויות: ליד כל קודקוד, בפנים
+      const J = P[j], A = P[(j + 1) % 3], B = P[(j + 2) % 3];
+      let d = Math.abs(Math.atan2(A[1] - J[1], A[0] - J[0]) - Math.atan2(B[1] - J[1], B[0] - J[0]));
+      d = Math.round(Math.min(d, Math.PI * 2 - d) * 180 / Math.PI); angs.push(d);
+      const dx = cx - J[0], dy = cy - J[1], dl = Math.hypot(dx, dy) || 1, k = Math.min(26, dl * 0.45);
+      tag(d + '°', J[0] + dx / dl * k, J[1] + dy / dl * k, '#2f6fde');
+    }
+    $('#triInfo').textContent = fmt(bw) + ' × ' + fmt(bh) + ' משבצות · זוויות ' + angs.join('° ') + '°';
+  }
+  triA.addEventListener('input', triUpdate);
+  triB.addEventListener('input', triUpdate);
+  const closeTri = (v) => { triDlg.hidden = true; triA.blur(); triB.blur(); const r = triResolve; triResolve = null; if (r) r(v); };
+  $('#triOk').addEventListener('click', () => { const a = triNum(triA), b = TRI_LABELS[triKind].length > 1 ? triNum(triB) : a; if (a && b) closeTri({ kind: triKind, a, b }); });
+  $('#triCancel').addEventListener('click', () => closeTri(null));
+  triDlg.addEventListener('pointerdown', (e) => { if (e.target === triDlg) closeTri(null); });
+  for (const el of [triA, triB]) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#triOk').click(); } else if (e.key === 'Escape') closeTri(null); });
+  function askTri(k0) {
+    triKind = k0;
+    if (!triNum(triA)) triA.value = '4';
+    if (!triNum(triB)) triB.value = '3';
+    triDlg.hidden = false;
+    requestAnimationFrame(triUpdate);
+    return new Promise((res) => { triResolve = res; });
+  }
   $('#triExact').addEventListener('click', async () => {
     pops.shape.hidden = true;
     if (!curPage || viewOnly) return;
     const k0 = TRI_KINDS.some(([k]) => k === settings.shape.kind) ? settings.shape.kind : 'etri';
-    const r = await dialog({
-      title: 'משולש בגודל מדויק (במשבצות)\nשווה צלעות: צלע · 45°: ניצב · 30°-60°: הניצב הקצר\nשווה שוקיים: בסיס, גובה · ישר זווית: ניצב, ניצב (למשל 3, 4)',
-      input: '', placeholder: 'למשל 4  או  3, 4', ok: 'יצירה', seg: TRI_KINDS, segVal: k0,
-    });
-    if (!r || !r.text) return;
-    const n = (r.text.match(/\d+(?:[.,]\d+)?/g) || []).map((v) => parseFloat(v.replace(',', '.'))).filter((v) => v > 0 && v <= 60);
-    if (!n.length) { info('צריך לכתוב מספר (במשבצות), למשל 4 או 3, 4.'); return; }
-    const kind = r.seg || k0, G = gsOf(curPg()), a = n[0] * G, b = (n[1] || n[0]) * G;
-    const [bw, bh] = kind === 'etri' ? [a, a * Math.sqrt(3) / 2] : kind === 'r45' ? [a, a] : kind === 'r30' ? [a * Math.sqrt(3), a] : [a, b];
+    const r = await askTri(k0);
+    if (!r) return;
+    const kind = r.kind, G = gsOf(curPg()), a = r.a * G, b = r.b * G;
+    const [bw, bh] = triDims(kind, a, b);
     const cx = Math.max(bw / 2, Math.min(PAGE_W - bw / 2, (W / 2 - view.ox) / view.s));
     const cy = Math.max(bh / 2, Math.min(PAGE_H - bh / 2, (H / 2 - view.oy) / view.s));
     settings.shape.kind = kind; saveSettings();
@@ -6061,6 +6265,12 @@
     const btn = e.target.closest('button');
     if (!btn) return;
     if (btn.dataset.paper) return; // סוג דף: מטופל באריחים, והתפריט נשאר פתוח כדי לראות את השינוי
+    if (btn.classList.contains('msub-head')) { // קבוצה: נפתחת/נסגרת במקום, אחת בכל פעם
+      const k = btn.dataset.sub;
+      menu.querySelectorAll('.msub').forEach((d) => { d.hidden = d.dataset.sub !== k || !d.hidden; });
+      menu.querySelectorAll('.msub-head').forEach((h) => h.classList.toggle('open', !menu.querySelector('.msub[data-sub="' + h.dataset.sub + '"]').hidden));
+      return;
+    }
     const cmd = btn.dataset.cmd;
     closeMenu();
     if (cmd === 'fit') { fitWidth(); render(); }
