@@ -357,6 +357,7 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 #trDlg .dlg-box { width: min(620px, 100%); }
 #trDlg .dlg-btns button:disabled { opacity: 0.4; }
 .tr-seg { display: flex; gap: 8px; align-items: baseline; margin: 0 0 6px; }
+.tr-src { margin: 0 0 8px; font-size: 13px; opacity: .65; }
 .tr-seg .tr-time { flex: 0 0 auto; width: auto; height: auto; padding: 2px 6px; font: inherit; font-size: 13px; color: #1e4fd8; direction: ltr; font-variant-numeric: tabular-nums; border-radius: 6px; }
 .tr-seg .tr-spk { flex: 0 0 auto; width: 30px; height: 30px; padding: 0; border-radius: 50%; align-self: center; }
 .tr-seg .tr-spk svg { width: 20px; height: 20px; fill: none; stroke: #1e4fd8; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
