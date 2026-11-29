@@ -117,6 +117,7 @@ svg.flip { transform: scaleX(-1); }
 }
 #main { transform-origin: 0 0; }
 #over { pointer-events: none; }
+#ink { pointer-events: none; visibility: hidden; } /* שכבת כתיבה מהירה: מוצגת רק בזמן שהעט כותב */
 
 #palette {
   position: absolute;
