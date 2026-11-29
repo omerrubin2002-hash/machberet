@@ -2380,12 +2380,19 @@
     }
   }
   // שינוי סוג העט / הצבע של הכתב שנבחר (תמונות לא משתנות; מדגש נשאר מדגש בשינוי סוג)
-  function restyleSelection(patch) {
+  async function restyleSelection(patch) {
     if (!sel || busy()) return;
-    const ink = sel.items.filter((st) => !st.img), imgs = sel.items.filter((st) => st.img);
+    const S = sel;
+    // טקסט מוקלד: צבע חדש לכל הטקסט (מצויר מחדש באותו מקום)
+    const typed = patch.color ? S.items.filter((st) => isTyped(st)) : [];
+    let repl = [];
+    try { repl = await Promise.all(typed.map((im) => relayTyped(im, im.ink.text, Object.assign({}, im.ink.typed, { color: patch.color, runs: [] })))); }
+    catch (err) { console.error(err); info('הצבע לא השתנה. נסה שוב.'); return; }
+    if (sel !== S) return;
+    const ink = S.items.filter((st) => !st.img), imgs = S.items.filter((st) => st.img && !typed.includes(st));
     const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
-    const action = { add: sel.keep.concat(changed), remove: sel.whole.filter((st) => !st.img).concat(sel.remove) };
-    sel = makeSel(changed.concat(imgs), sel.poly);
+    const action = { add: S.keep.concat(changed, repl), remove: S.whole.filter((st) => !st.img).concat(S.remove, typed) };
+    sel = makeSel(changed.concat(imgs, repl), S.poly);
     commit(action);
     render();
     updateUI();
@@ -2397,7 +2404,8 @@
   }
   function selMenuItems(cx, cy) {
     const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
-    if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
+    if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')]);
+    if (sel && sel.items.some((st) => !st.img || isTyped(st))) items.push(['צבע', () => selStyleMenu(cx, cy, 'color')]);
     if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
     if (sel && isTyped(sel.img)) items.push(['עריכת טקסט', () => editTyped(sel.img)]);
@@ -2919,20 +2927,88 @@
     const r = textResolve; textResolve = null;
     if (r) r(v);
   }
-  function askText(initial, title) {
+  // צבעים: צבע בסיס לכל הטקסט + קטעים צבועים (runs = [[מתחילת, עד, צבע]] באינדקסים של הטקסט)
+  // בחלון: מערך צבע לכל תו ('' = בסיס), מתעדכן כשמקלידים/מוחקים כדי שהצבע יישאר על אותן אותיות
+  let tCols = [], tBase = '#000', tPrevVal = '';
+  const tPrevEl = $('#textPrev'), tColsEl = $('#textColors');
+  function colRuns(cols) {
+    const r = [];
+    for (let i = 0; i < cols.length; i++) {
+      if (!cols[i]) continue;
+      const L = r[r.length - 1];
+      if (L && L[1] === i && L[2] === cols[i]) L[1] = i + 1; else r.push([i, i + 1, cols[i]]);
+    }
+    return r;
+  }
+  function runsToCols(runs, n) {
+    const c = new Array(n).fill('');
+    for (const x of Array.isArray(runs) ? runs : []) {
+      if (!Array.isArray(x) || typeof x[2] !== 'string') continue;
+      for (let i = Math.max(0, x[0] | 0); i < Math.min(n, x[1] | 0); i++) c[i] = x[2];
+    }
+    return c;
+  }
+  function textPreview() {
+    tPrevEl.textContent = '';
+    const s = textArea.value;
+    if (!s || !tCols.some(Boolean)) return; // תצוגה רק כשיש קטעים צבועים
+    tPrevEl.style.color = tBase;
+    let i = 0;
+    while (i < s.length) {
+      let j = i + 1;
+      while (j < s.length && tCols[j] === tCols[i]) j++;
+      const sp = document.createElement('span');
+      sp.textContent = s.slice(i, j);
+      if (tCols[i]) sp.style.color = tCols[i];
+      tPrevEl.appendChild(sp);
+      i = j;
+    }
+  }
+  textArea.addEventListener('input', () => {
+    const o = tPrevVal, n = textArea.value;
+    let p = 0;
+    while (p < o.length && p < n.length && o[p] === n[p]) p++;
+    let s = 0;
+    while (s < o.length - p && s < n.length - p && o[o.length - 1 - s] === n[n.length - 1 - s]) s++;
+    const inh = p > 0 ? tCols[p - 1] || '' : ''; // אותיות חדשות מקבלות את הצבע של האות שלפניהן
+    tCols = tCols.slice(0, p).concat(new Array(n.length - p - s).fill(inh), tCols.slice(o.length - s));
+    tPrevVal = n;
+    textPreview();
+  });
+  function paintTextCols() {
+    const any = tCols.some(Boolean);
+    [...tColsEl.children].forEach((b) => b.classList.toggle('active', !any && b.dataset.color === tBase));
+  }
+  function pickTextColor(c) {
+    const a = textArea.selectionStart, b = textArea.selectionEnd;
+    if (a !== b) { for (let i = Math.min(a, b); i < Math.max(a, b); i++) tCols[i] = c === tBase ? '' : c; }
+    else { tBase = c; tCols = new Array(textArea.value.length).fill(''); } // בלי סימון: כל הטקסט
+    paintTextCols(); textPreview();
+  }
+  function askText(initial, title, color, runs) {
     if (textResolve) closeTextDlg(null);
     $('#textTitle').textContent = title;
-    textArea.value = initial || '';
-    textArea.style.color = '';
+    textArea.value = tPrevVal = initial || '';
+    tBase = color; tCols = runsToCols(runs, textArea.value.length);
+    tColsEl.textContent = '';
+    for (const c of settings.penColors) {
+      const b = document.createElement('button');
+      b.style.background = c; b.dataset.color = c; b.setAttribute('aria-label', 'צבע');
+      b.addEventListener('pointerdown', (e) => e.preventDefault()); // הסימון בטקסט והמקלדת נשארים
+      b.addEventListener('click', () => pickTextColor(c));
+      tColsEl.appendChild(b);
+    }
+    paintTextCols(); textPreview();
     textDlg.hidden = false;
     setTimeout(() => { textArea.focus(); const n = textArea.value.length; textArea.setSelectionRange(n, n); }, 60);
     return new Promise((res) => { textResolve = res; });
   }
-  $('#textOk').addEventListener('click', () => closeTextDlg(textArea.value));
+  const textResult = () => ({ text: textArea.value, color: tBase, runs: colRuns(tCols) });
+  $('#textOk').addEventListener('click', () => closeTextDlg(textResult()));
   $('#textCancel').addEventListener('click', () => closeTextDlg(null));
   textDlg.addEventListener('pointerdown', (e) => { if (e.target === textDlg) closeTextDlg(null); });
   textArea.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeTextDlg(textArea.value); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeTextDlg(textResult()); }
     else if (e.key === 'Escape') { e.preventDefault(); closeTextDlg(null); }
   });
   const isRtl = (s) => /[֐-׿]/.test(s) || !/[A-Za-z]/.test(s);
@@ -2944,16 +3020,23 @@
     const font = fs + 'px system-ui, "Segoe UI", Roboto, Arial, sans-serif';
     const m = document.createElement('canvas').getContext('2d');
     m.font = font;
+    // גלישת שורות; לכל תו בשורה נשמר האינדקס שלו בטקסט המקורי (map), בשביל הצבעים
     const out = [];
+    let pos = 0;
+    const range = (tk) => Array.from({ length: tk.w.length }, (_, k) => tk.i + k);
     for (const para of text.split('\n')) {
-      const r = isRtl(para);
-      if (!para.trim()) { out.push({ t: '', rtl: r }); continue; }
-      let line = '';
-      for (const w of para.split(/\s+/).filter(Boolean)) {
-        const t2 = line ? line + ' ' + w : w;
-        if (line && m.measureText(t2).width > maxW - pad * 2) { out.push({ t: line, rtl: r }); line = w; } else line = t2;
+      const r = isRtl(para), base = pos;
+      pos += para.length + 1;
+      const toks = [...para.matchAll(/\S+/g)].map((x) => ({ w: x[0], i: base + x.index }));
+      if (!toks.length) { out.push({ t: '', rtl: r, map: [] }); continue; }
+      let line = null;
+      for (const tk of toks) {
+        if (!line) { line = { t: tk.w, map: range(tk) }; continue; }
+        const t2 = line.t + ' ' + tk.w;
+        if (m.measureText(t2).width > maxW - pad * 2) { out.push({ t: line.t, map: line.map, rtl: r }); line = { t: tk.w, map: range(tk) }; }
+        else { line.t = t2; line.map = line.map.concat([tk.i - 1], range(tk)); }
       }
-      if (line) out.push({ t: line, rtl: r });
+      out.push({ t: line.t, map: line.map, rtl: r });
     }
     while (out.length && !out[out.length - 1].t) out.pop();
     const cw = Math.min(PAGE_W, Math.max(fs, ...out.map((l) => m.measureText(l.t).width)) + pad * 2), chh = out.length * gap;
@@ -2963,16 +3046,45 @@
     const g = c.getContext('2d');
     g.scale(K, K);
     g.font = font; g.fillStyle = ty.color; g.textBaseline = 'alphabetic';
+    const cols = runsToCols(ty.runs, text.length);
+    // מדידה במסמך (אותו גופן ואותו כיוון), כדי לדעת איפה כל קטע צבוע נמצא בשורה גם כשעברית ומספרים מעורבבים
+    let meas = null;
     out.forEach((l, i) => {
       g.direction = l.rtl ? 'rtl' : 'ltr'; g.textAlign = l.rtl ? 'right' : 'left';
-      g.fillText(l.t, l.rtl ? cw - pad : pad, (i + 1) * gap - gap * 0.28);
+      const X = l.rtl ? cw - pad : pad, Y = (i + 1) * gap - gap * 0.28;
+      const lc = l.map.map((k) => cols[k] || '');
+      if (!lc.some(Boolean)) { g.fillStyle = ty.color; g.fillText(l.t, X, Y); return; }
+      if (!meas) {
+        meas = document.createElement('div');
+        meas.style.cssText = 'position:fixed;left:-100000px;top:0;white-space:pre;line-height:normal;visibility:hidden;font:' + font;
+        document.body.appendChild(meas);
+      }
+      meas.textContent = ''; meas.dir = l.rtl ? 'rtl' : 'ltr';
+      const wrap = document.createElement('span'), parts = [];
+      for (let a = 0; a < l.t.length;) {
+        let b = a + 1;
+        while (b < l.t.length && lc[b] === lc[a]) b++;
+        const sp = document.createElement('span');
+        sp.textContent = l.t.slice(a, b);
+        wrap.appendChild(sp); parts.push([sp, lc[a] || ty.color]);
+        a = b;
+      }
+      meas.appendChild(wrap);
+      const wr = wrap.getBoundingClientRect(), left = l.rtl ? X - m.measureText(l.t).width : X;
+      for (const [sp, col] of parts) for (const rr of sp.getClientRects()) {
+        g.save();
+        g.beginPath(); g.rect(left + rr.left - wr.left, i * gap, rr.width, gap); g.clip();
+        g.fillStyle = col; g.fillText(l.t, X, Y);
+        g.restore();
+      }
     });
+    if (meas) meas.remove();
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
     const x0 = Math.max(0, Math.min(PAGE_W - cw, rtl ? ty.ax - cw : ty.ax));
     const box = { cx: x0 + cw / 2, cy: ty.top + chh / 2, iw: cw, ih: chh };
     return makeImg({
       id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
-      ink: { text, lang: rtl ? 'he' : 'en', typed: { fs, color: ty.color, ax: ty.ax, top: ty.top }, box, strokes: [] },
+      ink: { text, lang: rtl ? 'he' : 'en', typed: { fs, color: ty.color, ax: ty.ax, top: ty.top, runs: Array.isArray(ty.runs) ? ty.runs : [] }, box, strokes: [] },
     });
   }
   const isTyped = (im) => !!(im && im.ink && im.ink.typed);
@@ -2982,11 +3094,11 @@
     const hit = imageAt(x, y);
     if (isTyped(hit)) { editTyped(hit); return; }
     const pg = curPage;
-    const text = await askText('', 'הקלדה');
-    if (!text || !text.trim() || curPage !== pg) return;
+    const it = settings.text;
+    const r = await askText('', 'הקלדה', it.color, []);
+    if (!r || !r.text.trim() || curPage !== pg) return;
     try {
-      const it = settings.text;
-      const im = await typedImage(text.replace(/\s+$/, ''), { fs: TEXT_FS[it.sizeIdx], color: it.color, ax: x, top: Math.max(0, Math.floor(y / GRID) * GRID) });
+      const im = await typedImage(r.text.replace(/\s+$/, ''), { fs: TEXT_FS[it.sizeIdx], color: r.color, runs: r.runs, ax: x, top: Math.max(0, Math.floor(y / GRID) * GRID) });
       if (curPage !== pg) return;
       clearSelection();
       commit({ add: [im], remove: [] });
@@ -2994,21 +3106,25 @@
       render(); updateUI();
     } catch (err) { console.error(err); info('הטקסט לא נוסף. נסה שוב.'); }
   }
-  // עריכה: אותו מקום, גודל (גם אם הוגדל/הוקטן ביד), זווית, צבע וגופן
+  // טקסט מוקלד מחדש באותו מקום, גודל (גם אם הוגדל/הוקטן ביד) וזווית
+  async function relayTyped(im, text, ty) {
+    const b = im.ink.box, n = await typedImage(text, ty), nb = n.ink.box;
+    const sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+    const lx = (nb.cx - b.cx) * sx, ly = (nb.cy - b.cy) * sy;
+    return makeImg(Object.assign(imgRec(n), { cx: im.cx + lx * cs - ly * sn, cy: im.cy + lx * sn + ly * cs, iw: nb.iw * sx, ih: nb.ih * sy, ang: im.ang }));
+  }
+  // עריכה: אותו מקום, גודל, זווית וגופן; אפשר לשנות צבע לכל הטקסט או לחלק
   async function editTyped(im) {
     const pg = curPage;
-    const text = await askText(im.ink.text, 'עריכת טקסט');
-    if (text === null || curPage !== pg || !images.includes(im)) return;
-    if (!text.trim()) { // טקסט ריק = מחיקה
+    const ty = im.ink.typed;
+    const r = await askText(im.ink.text, 'עריכת טקסט', ty.color, ty.runs);
+    if (!r || curPage !== pg || !images.includes(im)) return;
+    if (!r.text.trim()) { // טקסט ריק = מחיקה
       clearSelection(); commit({ add: [], remove: [im] }); render(); updateUI(); return;
     }
-    if (text === im.ink.text) return;
+    if (r.text === im.ink.text && r.color === ty.color && JSON.stringify(r.runs) === JSON.stringify(ty.runs || [])) return;
     try {
-      const k = im.ink, b = k.box, ty = k.typed;
-      const n = await typedImage(text.replace(/\s+$/, ''), ty), nb = n.ink.box;
-      const sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
-      const lx = (nb.cx - b.cx) * sx, ly = (nb.cy - b.cy) * sy;
-      const m = makeImg(Object.assign(imgRec(n), { cx: im.cx + lx * cs - ly * sn, cy: im.cy + lx * sn + ly * cs, iw: nb.iw * sx, ih: nb.ih * sy, ang: im.ang }));
+      const m = await relayTyped(im, r.text.replace(/\s+$/, ''), Object.assign({}, ty, { color: r.color, runs: r.runs }));
       clearSelection();
       commit({ add: [m], remove: [im] });
       selectImage(m);
