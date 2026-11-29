@@ -190,7 +190,8 @@ svg.flip { transform: scaleX(-1); }
 }
 .pop[hidden], .group[hidden], .try-hint[hidden] { display: none; }
 #penMenu, #hlMenu { width: 300px; }
-#penMenu, #shapeMenu { width: 360px; }
+#penMenu { width: 360px; }
+#shapeMenu { width: 420px; max-width: calc(100vw - 16px); }
 #shapeMenu .seg button { font-size: 14px; }
 #sizes button { width: 32px; }
 .swatch { touch-action: none; }
