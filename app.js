@@ -2016,7 +2016,9 @@
         const strokes = l.items.map((st) => { const a = []; for (let i = 0; i < st.pts.length; i += 3) a.push(+st.pts[i].toFixed(2), +st.pts[i + 1].toFixed(2)); return a; });
         const x0 = Math.min(...l.items.map((s) => s.bbox[0])), x1 = Math.max(...l.items.map((s) => s.bbox[2]));
         const r = await P.recognize({ lang, strokes, w: x1 - x0, h: l.y1 - l.y0 });
-        const c = ((r && r.candidates) || []).filter(Boolean).slice(0, 6);
+        // x או * בין שני מספרים = כפל (×)
+        const times = (s) => s.replace(/(\d)\s*[xX*×]\s*(?=\d)/g, '$1 × ');
+        const c = [...new Set(((r && r.candidates) || []).filter(Boolean).map(times))].slice(0, 6);
         if (c.length) texts.push({ t: c[0], h: l.y1 - l.y0, c });
       }
       if (!texts.length) { info('לא זיהיתי טקסט בבחירה. אפשר לנסות שוב.'); return; }
