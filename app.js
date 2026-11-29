@@ -5181,7 +5181,7 @@
     else if (cmd === 'pdfAdd') pickPdf('append');
     else if (cmd === 'pdfInk') inkConvertNb();
     else if (cmd === 'pdfExport') exportPdfMenu();
-    else if (cmd === 'recs') recListMenu($('#more'));
+    else if (cmd === 'recs') recListMenu();
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
@@ -5424,33 +5424,95 @@
     const d = new Date(m.start), p = (n) => String(n).padStart(2, '0');
     return 'הקלטה ' + (i + 1) + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
   };
-  // רשימת ההקלטות במחברת: מעבר ביניהן ומחיקה
-  async function recListMenu(anchor) {
+  // ----- חלון ההקלטות במחברת: ניגון, מחיקה של אחת (פח בכל שורה), ומחיקה של כמה יחד (סימון + "מחיקת הנבחרות") -----
+  const recDlg = $('#recDlg'), recListEl = $('#recList'), recDelSel = $('#recDelSel'), recSelAll = $('#recSelAll');
+  let recDlgNb = null;
+  const recChecked = new Set();
+  function recListMenu() {
     const nb = play ? play.nb : curNb;
     if (!nb) return;
-    const list = (nb.recs || []).filter((m) => !(recorder && recorder.meta.id === m.id));
-    if (!list.length) { toast(recorder ? 'ההקלטה עדיין פעילה. עצור אותה כדי לנגן.' : 'אין הקלטות במחברת הזו. כפתור המיקרופון בסרגל מתחיל הקלטה.'); return; }
-    const items = list.map((m) => ({ label: recLabel(m, nb.recs.indexOf(m)), icon: 'play', value: m.id }));
-    if (play) items.push('-', { label: 'מחיקת ההקלטה הזו', icon: 'del', value: '__del', danger: true });
-    const v = await popMenu(anchor, items, 'הקלטות במחברת');
-    if (!v) return;
-    if (v === '__del') { deleteRec(play.nb, play.meta); return; }
-    const m = list.find((x) => x.id === v);
-    if (m) openPlayer(nb, m, 0, false);
+    if (!(nb.recs || []).length) { toast('אין הקלטות במחברת הזו. כפתור המיקרופון בסרגל מתחיל הקלטה.'); return; }
+    recDlgNb = nb;
+    recChecked.clear();
+    renderRecList();
+    recDlg.hidden = false;
   }
-  plList.addEventListener('click', () => recListMenu(plList));
-  async function deleteRec(nb, meta) {
-    if (!await dialog({ title: 'למחוק את ההקלטה?\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.', ok: 'מחיקה', danger: true })) return;
-    closePlayer();
-    nb.recs = (nb.recs || []).filter((m) => m.id !== meta.id);
+  function closeRecList() { recDlg.hidden = true; recDlgNb = null; recChecked.clear(); }
+  function renderRecList() {
+    const nb = recDlgNb;
+    if (!nb) return;
+    const list = nb.recs || [];
+    if (!list.length) { closeRecList(); return; }
+    for (const id of [...recChecked]) if (!list.some((m) => m.id === id)) recChecked.delete(id);
+    recListEl.textContent = '';
+    list.forEach((m, i) => {
+      const live = !!(recorder && recorder.meta.id === m.id);
+      const row = document.createElement('div');
+      row.className = 'rec-row' + (recChecked.has(m.id) ? ' sel' : '') + (live ? ' live' : '');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = recChecked.has(m.id); cb.disabled = live;
+      cb.setAttribute('aria-label', 'סימון למחיקה');
+      cb.addEventListener('change', () => { if (cb.checked) recChecked.add(m.id); else recChecked.delete(m.id); renderRecList(); });
+      const pb = document.createElement('button');
+      pb.className = 'rec-play';
+      pb.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.play + '"/></svg>';
+      const sp = document.createElement('span');
+      sp.textContent = live ? recLabel(m, i) + ' · מקליט עכשיו' : recLabel(m, i);
+      pb.appendChild(sp);
+      pb.addEventListener('click', () => {
+        if (live) { toast('ההקלטה עדיין פעילה. עצור אותה כדי לנגן.'); return; }
+        closeRecList();
+        openPlayer(nb, m, 0, true);
+      });
+      const db = document.createElement('button');
+      db.className = 'rec-del';
+      db.disabled = live;
+      db.setAttribute('aria-label', 'מחיקת ההקלטה');
+      db.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.del + '"/></svg>';
+      db.addEventListener('click', () => deleteRecs(nb, [m]));
+      row.append(cb, pb, db);
+      recListEl.appendChild(row);
+    });
+    const n = recChecked.size, selectable = list.filter((m) => !(recorder && recorder.meta.id === m.id));
+    recDelSel.disabled = !n;
+    recDelSel.textContent = n ? 'מחיקת הנבחרות (' + n + ')' : 'מחיקת הנבחרות';
+    recSelAll.textContent = n && n === selectable.length ? 'ביטול הבחירה' : 'בחירת הכול';
+    recSelAll.hidden = selectable.length < 2;
+  }
+  recSelAll.addEventListener('click', () => {
+    const list = (recDlgNb && recDlgNb.recs || []).filter((m) => !(recorder && recorder.meta.id === m.id));
+    if (recChecked.size === list.length) recChecked.clear(); else list.forEach((m) => recChecked.add(m.id));
+    renderRecList();
+  });
+  recDelSel.addEventListener('click', () => {
+    if (!recDlgNb) return;
+    deleteRecs(recDlgNb, (recDlgNb.recs || []).filter((m) => recChecked.has(m.id)));
+  });
+  $('#recDlgClose').addEventListener('click', closeRecList);
+  recDlg.addEventListener('pointerdown', (e) => { if (e.target === recDlg) closeRecList(); });
+  plList.addEventListener('click', () => recListMenu());
+  // מחיקה עם אישור (אחת או כמה). הכתב נשאר; הקול נמחק לגמרי
+  async function deleteRecs(nb, metas) {
+    metas = metas.filter((m) => !(recorder && recorder.meta.id === m.id));
+    if (!metas.length) return;
+    const title = metas.length === 1
+      ? 'למחוק את ההקלטה?\n' + recLabel(metas[0], (nb.recs || []).indexOf(metas[0])) + '\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.'
+      : 'למחוק ' + metas.length + ' הקלטות?\nהכתב נשאר. אי אפשר להחזיר את ההקלטות.';
+    if (!await dialog({ title, ok: 'מחיקה', danger: true })) return;
+    const ids = new Set(metas.map((m) => m.id));
+    if (play && ids.has(play.meta.id)) closePlayer();
+    nb.recs = (nb.recs || []).filter((m) => !ids.has(m.id));
     if (!nb.recs.length) delete nb.recs;
     nb.updated = Date.now();
     saveRec('notebooks', nb);
     persist(async () => {
-      const keys = (await DB.fileIds()).map(String).filter((k) => k === meta.id || k.startsWith(partPrefix(meta.id)));
+      const keys = (await DB.fileIds()).map(String).filter((k) => [...ids].some((id) => k === id || k.startsWith(partPrefix(id))));
       if (keys.length) await DB.delFiles(keys);
     });
-    toast('ההקלטה נמחקה');
+    for (const id of ids) recChecked.delete(id);
+    if (play) updatePlayerUI();
+    renderRecList();
+    toast(metas.length === 1 ? 'ההקלטה נמחקה' : metas.length + ' הקלטות נמחקו');
   }
 
   // ===================== הפעלה =====================
