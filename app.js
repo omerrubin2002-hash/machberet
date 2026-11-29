@@ -123,11 +123,17 @@
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
       continuous: s.continuous === true,
-      ai: { model: s.ai && typeof s.ai.model === 'string' ? s.ai.model.slice(0, 60) : '' }, // ריק = GEMINI_MODEL
+      ai: (() => { // model ריק = המודל האוטומטי (auto), ואם אין = GEMINI_MODEL
+        const a = s.ai && typeof s.ai === 'object' ? s.ai : {}, u = a.auto && typeof a.auto === 'object' ? a.auto : {};
+        const nm = (v) => (typeof v === 'string' ? v.replace(/[^\w.\-]/g, '').slice(0, 60) : '');
+        return { model: nm(a.model), auto: { main: nm(u.main), lite: nm(u.lite), prevMain: nm(u.prevMain), prevLite: nm(u.prevLite), at: +u.at || 0 } };
+      })(),
       drive: (() => { // גיבוי ל-Google Drive
         const d = s.drive && typeof s.drive === 'object' ? s.drive : {};
         const o = { on: d.on === true, email: typeof d.email === 'string' ? d.email : '', folderId: typeof d.folderId === 'string' ? d.folderId : '',
-          lastUp: +d.lastUp || 0, sig: typeof d.sig === 'string' ? d.sig : '', manual: d.manual === true };
+          lastUp: +d.lastUp || 0, sig: typeof d.sig === 'string' ? d.sig : '', manual: d.manual === true, aud: {} };
+        // הקלטות שכבר עלו ל-Drive כקובץ נפרד (id → גודל), כדי שכל גיבוי לא יעלה את הקול מחדש
+        if (d.aud && typeof d.aud === 'object') for (const k in d.aud) if (/^rec:/.test(k) && +d.aud[k] > 0) o.aud[k] = +d.aud[k];
         // חיבור קבוע (Apps Script). קודם לא נשמר בטעינה, ואחרי פתיחה מחדש האפליקציה ניסתה להתחבר בחלון של Google
         const sc = d.script;
         if (sc && typeof sc.url === 'string' && typeof sc.key === 'string' && sc.url && sc.key) o.script = { url: sc.url, key: sc.key };
@@ -2522,19 +2528,67 @@
   // ===================== Gemini (דרך הסקריפט הקבוע; המפתח שמור רק בסקריפט) =====================
   // gemini-3.8-flash לא ענה בכלל בבדיקה (29.11), 3.6 ענה תוך ~12 שנ'
   const GEMINI_MODEL = 'gemini-3.6-flash';
-  const aiModel = () => settings.ai.model.trim() || GEMINI_MODEL;
+  // המודל: ההגדרה הידנית גוברת; אחרת המודל שנבחר בבדיקה השבועית (aiAutoCheck); אחרת הקבוע
+  const aiModel = () => settings.ai.model.trim() || settings.ai.auto.main || GEMINI_MODEL;
   function aiErr(code, msg) { const e = new Error(msg || code); e.ai = code; return e; }
   // req = גוף בקשת generateContent. מחזיר את הטקסט של התשובה
   // נגמרה המכסה החינמית של המודל: מנסים פעם אחת מודל קל עם מכסה משלו (מהיר, קצת פחות חכם)
-  const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
+  const GEMINI_LITE = 'gemini-3.5-flash-lite';
+  const liteModel = () => settings.ai.auto.lite || GEMINI_LITE;
+  let aiUsed = ''; // המודל שענה בפועל בקריאה האחרונה
   async function gemini(req, ms) {
-    try { return await gemini2(req, ms, aiModel()); } catch (e) {
-      if (!(e && (e.ai === 'quota' || e.ai === 'busy' || e.ai === 'slow')) || aiModel() === GEMINI_FALLBACK) throw e;
-      toast(e.ai === 'quota' ? 'המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK
-        : aiModel() + (e.ai === 'slow' ? ' איטי מדי' : ' עמוס') + ', עובר ל-' + GEMINI_FALLBACK);
-      return gemini2(req, ms, GEMINI_FALLBACK);
+    const main = aiModel(), lite = liteModel();
+    try { const t = await gemini2(req, ms, main); aiUsed = main; return t; } catch (e) {
+      // מודל אוטומטי שנעלם (404): חוזרים למודל הקודם שעבד, ומנסים שוב
+      if (e && e.ai === 'model' && !settings.ai.model.trim() && settings.ai.auto.main === main) {
+        settings.ai.auto.main = settings.ai.auto.prevMain || ''; settings.ai.auto.at = 0; saveSettings();
+        if (aiModel() !== main) return gemini(req, ms);
+      }
+      if (!(e && (e.ai === 'quota' || e.ai === 'busy' || e.ai === 'slow')) || main === lite) throw e;
+      toast(e.ai === 'quota' ? 'המכסה של ' + main + ' נגמרה להיום, עובר ל-' + lite
+        : main + (e.ai === 'slow' ? ' איטי מדי' : ' עמוס') + ', עובר ל-' + lite);
+      try { const t = await gemini2(req, ms, lite); aiUsed = lite; return t; } catch (e2) {
+        if (e2 && e2.ai === 'model' && settings.ai.auto.lite === lite) {
+          settings.ai.auto.lite = settings.ai.auto.prevLite || ''; settings.ai.auto.at = 0; saveSettings();
+          if (liteModel() !== lite) { const t = await gemini2(req, ms, liteModel()); aiUsed = liteModel(); return t; }
+        }
+        throw e2;
+      }
     }
   }
+  // ----- עדכון מודל אוטומטי: פעם בשבוע בודקים ב-Google אם יצא מודל Flash / Flash-Lite חדש יותר -----
+  // מודל חדש נבחר רק אם ענה מהר על בקשת בדיקה קצרה. המודל הקודם נשמר (prev) לגיבוי. ההגדרה הידנית גוברת.
+  const verOf = (name, kind) => { const m = String(name).match(kind === 'lite' ? /^gemini-(\d+(?:\.\d+)?)-flash-lite$/ : /^gemini-(\d+(?:\.\d+)?)-flash$/); return m ? +m[1] : 0; };
+  let aiAutoBusy = false;
+  async function aiAutoCheck(force) {
+    const a = settings.ai.auto, s = scriptCfg();
+    if (aiAutoBusy || !s || !navigator.onLine || (!force && Date.now() - a.at < 7 * 864e5)) return;
+    aiAutoBusy = true;
+    try {
+      let j = null;
+      try {
+        const r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'models' }), cache: 'no-store', redirect: 'follow' });
+        if (r.ok) j = await r.json().catch(() => null);
+      } catch (e) { /* רשת */ }
+      if (!j || !Array.isArray(j.result)) return; // סקריפט ישן / תקלה: ננסה בפעם הבאה
+      for (const kind of ['main', 'lite']) {
+        const cur = kind === 'main' ? (a.main || GEMINI_MODEL) : (a.lite || GEMINI_LITE);
+        const cands = j.result.filter((n) => verOf(n, kind) > verOf(cur, kind)).sort((x, y) => verOf(y, kind) - verOf(x, kind));
+        for (const n of cands.slice(0, 3)) {
+          const t0 = Date.now();
+          let ok = false;
+          try { ok = /\S/.test(await gemini1({ contents: [{ role: 'user', parts: [{ text: 'ענה במילה אחת בלבד: מה בירת צרפת?' }] }] }, 25000, n)) && Date.now() - t0 < 20000; } catch (e) { ok = false; }
+          if (!ok) continue;
+          if (kind === 'main') { a.prevMain = cur; a.main = n; } else { a.prevLite = cur; a.lite = n; }
+          console.log('ai auto', kind, n, Date.now() - t0);
+          break;
+        }
+      }
+      a.at = Date.now();
+      saveSettings();
+    } finally { aiAutoBusy = false; }
+  }
+  setTimeout(() => aiAutoCheck(false), 90e3); // לא בזמן פתיחת האפליקציה
   // עומס זמני אצל Google (500/503/504): מנסים שוב עוד פעמיים (אחרי 4 ו-10 שנ'), ואז המודל הקל
   async function gemini2(req, ms, model) {
     for (let i = 0; ; i++) {
@@ -2588,6 +2642,8 @@
       busy: 'Gemini עמוס כרגע. אפשר לנסות שוב בעוד דקה.',
       bad: 'Gemini לא קיבל את הבקשה (אולי גדולה מדי).',
       gemini: 'Gemini החזיר שגיאה.',
+      wquota: 'נגמרה המכסה החינמית גם ב-Gemini וגם ב-Whisper. ההקלטה נשארת בתור ותתומלל לבד אחר כך.',
+      groq: 'Whisper (Groq) החזיר שגיאה.',
     })[e && e.ai] || 'משהו השתבש מול Gemini.') + (e && e.status ? ' (קוד ' + e.status + ')' : '');
   }
   // תמונה של מה שבתוך הלאסו (רקע PDF, תמונות וכתב), על רקע לבן, בצורה המדויקת של הלאסו
@@ -5129,11 +5185,20 @@
       libBody.appendChild(n2);
     }
     secTitle('Gemini');
-    card([row('מודל', aiModel() + (settings.ai.model.trim() ? '' : ' (ברירת מחדל)'), pill('שינוי', async () => {
-      const r = await dialog({ title: 'שם המודל של Gemini\n(ריק = ' + GEMINI_MODEL + ')', input: settings.ai.model, placeholder: GEMINI_MODEL, ok: 'שמירה' });
+    const au = settings.ai.auto;
+    card([row('מודל', aiModel() + (settings.ai.model.trim() ? ' (ידני)' : ' (אוטומטי)') + ' · גיבוי: ' + liteModel() +
+      (au.at ? ' · נבדק ' + stampText(au.at) : ''), pill('שינוי', async () => {
+      const r = await dialog({ title: 'שם המודל של Gemini\n(ריק = אוטומטי: המודל המהיר החדש ביותר, נבדק פעם בשבוע)', input: settings.ai.model, placeholder: au.main || GEMINI_MODEL, ok: 'שמירה' });
       if (!r) return;
       settings.ai.model = r.text.replace(/[^\w.\-]/g, '').slice(0, 60);
       saveSettings(); renderLibrary();
+    })), row('בדיקת מודל חדש עכשיו', 'בודק ב-Google אם יצא מודל חדש יותר שעונה מהר', pill('בדיקה', async () => {
+      if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
+      const before = aiModel() + '|' + liteModel();
+      toast('בודק…');
+      await aiAutoCheck(true);
+      if (!library.hidden && libView === 'settings') renderLibrary();
+      toast(aiModel() + '|' + liteModel() === before ? 'אין מודל חדש יותר שעובד' : 'עודכן ל-' + aiModel() + ' / ' + liteModel());
     }))]);
     secTitle('אודות');
     card([row('המחברת שלי', '', Object.assign(document.createElement('span'), { textContent: ($('#verLabel') || {}).textContent || '' }))]);
@@ -5394,7 +5459,9 @@
     if (failed && await dialog({ title: 'הגיבוי לא הצליח.\nשום דבר לא נמחק או השתנה.', ok: 'נסה שוב' })) exportBackup(scope);
   }
   // בונה קובץ גיבוי ובודק אותו (קורא אותו בחזרה). זורק שגיאה אם משהו לא שלם.
-  async function buildBackup(scope) {
+  // audRef (רק לגיבוי ל-Drive): הקול של הקלטה שהסתיימה לא נכנס לקובץ, רק הפניה (id + גודל). הקול עצמו עולה
+  // ל-Drive פעם אחת כקובץ נפרד (driveAudios). בלי זה כל גיבוי היה מעלה את כל ההקלטות מחדש (~19MB לשעה × 15 גיבויים).
+  async function buildBackup(scope, audRef) {
     {
       flushLive();
       await saveCurThumb();
@@ -5447,11 +5514,16 @@
       // הקלטות (גם הקלטה שעדיין פעילה: מה שנשמר עד עכשיו)
       parts.push('],"audio":[');
       let acount = 0;
+      const refs = [];
       for (const nb of nbs) {
         for (const m of nb.recs || []) {
           const b = await recBlob(m.id);
           if (!b) continue;
-          parts.push((acount ? ',' : '') + JSON.stringify({ id: m.id, mime: b.type || m.mime || 'audio/webm', data: await blobB64(b) }));
+          const mime = b.type || m.mime || 'audio/webm';
+          if (audRef && !isLive(m)) {
+            refs.push({ id: m.id, size: b.size, mime });
+            parts.push((acount ? ',' : '') + JSON.stringify({ id: m.id, mime, ref: 1, size: b.size }));
+          } else parts.push((acount ? ',' : '') + JSON.stringify({ id: m.id, mime, data: await blobB64(b) }));
           acount++;
         }
       }
@@ -5462,7 +5534,7 @@
       if (!back || back.nbs.length !== nbs.length || back.folders.length !== folders.length || back.recs.length !== count ||
         back.imgs.length !== icount || back.files.length !== fcount || back.auds.length !== acount ||
         back.nbs.some((n, i) => n.name !== nbs[i].name || n.pages.length !== nbs[i].pages.length)) throw new Error('verify');
-      return { blob, name };
+      return { blob, name, refs };
     }
   }
 
@@ -5512,8 +5584,15 @@
     const folders = [], nbs = [], recs = [], pages = [], imgs = [], files = [], auds = [];
     try {
       for (const a of data.audio || []) {
-        if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:') || typeof a.data !== 'string') return null;
-        auds.push({ id: a.id, name: '', blob: b64Blob(a.data, typeof a.mime === 'string' ? a.mime : 'audio/webm') });
+        if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:')) return null;
+        const mime = typeof a.mime === 'string' ? a.mime : 'audio/webm';
+        if (a.ref) { // הקול שמור ב-Drive כקובץ נפרד; יורד בשחזור (fetchRefAudio)
+          if (!(fin(a.size) && a.size > 0)) return null;
+          auds.push({ id: a.id, name: '', ref: true, size: a.size, mime });
+          continue;
+        }
+        if (typeof a.data !== 'string') return null;
+        auds.push({ id: a.id, name: '', blob: b64Blob(a.data, mime) });
       }
       for (const f of data.files || []) {
         if (!f || typeof f.id !== 'string' || !f.id || typeof f.data !== 'string') return null;
@@ -5640,6 +5719,13 @@
     }
     const n = v.nbs.length;
     if (!await dialog({ title: 'הקובץ תקין. לשחזר ממנו ' + nbCountText(n) + '?\nמה שכבר קיים כאן לא יימחק. מחברת שנמצאת גם כאן וגם בגיבוי תתעדכן לפי הגיבוי.', ok: 'שחזור' })) return;
+    // הקלטות שהקול שלהן שמור ב-Drive כקובץ נפרד: מורידים ובודקים לפני שכותבים משהו
+    for (;;) {
+      try { await fetchRefAudio(v); break; } catch (err) {
+        console.error(err);
+        if (!await dialog({ title: (err && err.auth ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך חיבור ל-Drive כדי להוריד אותן.' : !navigator.onLine ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך אינטרנט.' : 'לא הצלחתי להוריד את ההקלטות מ-Google Drive.') + '\nלא שיניתי כלום.', ok: 'נסה שוב' })) return;
+      }
+    }
     for (;;) {
       try { await applyRestore(v); break; } catch (err) {
         console.error(err);
@@ -5671,7 +5757,7 @@
     if (recorder) for (const n of nRecs) if (n.id === recorder.nb.id) n.recs = (n.recs || []).filter((m) => m.id !== recorder.meta.id).concat([recorder.meta]);
     // קול של הקלטה שכבר קיים כאן (או שמוקלט עכשיו) לא מוחלף: הוא שלם לפחות כמו זה שבגיבוי
     const haveIds = new Set((await DB.fileIds()).map(String));
-    const auds = v.auds.filter((a) => !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id));
+    const auds = v.auds.filter((a) => a.blob && !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id)).map((a) => ({ id: a.id, name: '', blob: a.blob }));
     await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds)); // הכול או כלום
     for (const f of v.files) pdfDocs.delete(f.id);
     for (const f of fRecs) { const o = lib.folders.get(f.id); if (o) Object.assign(o, f); else lib.folders.set(f.id, f); }
@@ -5862,6 +5948,7 @@
     if (!id) {
       id = (await gjson(GAPI + 'files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: DRIVE_FOLDER, mimeType: 'application/vnd.google-apps.folder' }) })).id;
     }
+    if (d.folderId !== id) d.aud = {}; // תיקייה אחרת: לא יודעים אילו הקלטות כבר בה (driveFindAud בודק)
     d.folderId = id; saveSettings();
     return id;
   }
@@ -5869,26 +5956,71 @@
     const h = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
     return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  async function driveUpload(blob, name) {
-    const folder = await driveFolder();
-    // העלאה "ניתנת לחידוש": מתאימה גם לקבצים גדולים (עם PDF ותמונות)
+  // העלאה "ניתנת לחידוש" (מתאימה גם לקבצים גדולים), ובדיקה שמה שנשמר ב-Drive זהה למה ששלחנו
+  async function driveUploadFile(blob, name, mime, folder) {
     const start = await gfetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
-      method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json' },
-      body: JSON.stringify({ name, parents: [folder], mimeType: 'application/json' }),
+      method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': mime },
+      body: JSON.stringify({ name, parents: [folder], mimeType: mime }),
     });
     const loc = start.headers.get('Location');
     if (!loc) throw new Error('no upload url');
-    const up = await (await gfetch(loc, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: blob })).json();
-    // בדיקה: מה שנשמר ב-Drive זהה למה ששלחנו
+    const up = await (await gfetch(loc, { method: 'PUT', headers: { 'Content-Type': mime }, body: blob })).json();
     const meta = await gjson(GAPI + 'files/' + up.id + '?fields=id,size,sha256Checksum');
     const ok = +meta.size === blob.size && (!meta.sha256Checksum || meta.sha256Checksum === await sha256Hex(blob));
     if (!ok) {
       gfetch(GAPI + 'files/' + up.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }).catch(() => {});
       throw new Error('verify');
     }
-    // הגיבויים הישנים (מעבר ל-15 האחרונים) עוברים לאשפה של Drive (אפשר לשחזר משם 30 יום)
+    return up.id;
+  }
+  // ----- הקלטות ב-Drive: כל הקלטה קובץ אחד ("audio-…"), עולה פעם אחת; הגיבויים רק מפנים אליה -----
+  const audName = (id) => 'audio-' + id.replace(/[^\w-]/g, '_') + '.bin';
+  async function driveFindAud(folder, id) {
+    const l = await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + ' in parents and trashed=false and name=' + qstr(audName(id)), fields: 'files(id,size)', pageSize: '10' }));
+    return (l.files || [])[0] || null;
+  }
+  // לפני העלאת גיבוי: מעלים את ההקלטות שהוא מפנה אליהן ועוד לא ב-Drive. false = הקלטה השתנתה/נמחקה (צריך גיבוי חדש)
+  async function driveAudios(refs) {
+    const d = settings.drive;
+    if (!refs.some((r) => d.aud[r.id] !== r.size)) return true;
+    const folder = await driveFolder();
+    for (const r of refs) {
+      if (d.aud[r.id] === r.size) continue;
+      const have = await driveFindAud(folder, r.id); // אולי כבר עלה (והשמירה בהגדרות לא הספיקה)
+      if (!(have && +have.size === r.size)) {
+        const b = await recBlob(r.id);
+        if (!b || b.size !== r.size) return false;
+        await driveUploadFile(b, audName(r.id), 'application/octet-stream', folder);
+      }
+      d.aud[r.id] = r.size;
+      saveSettings();
+    }
+    return true;
+  }
+  // שחזור: מורידים מ-Drive את הקול של הקלטות שמופיעות כהפניה ואין אותן כאן
+  async function fetchRefAudio(v) {
+    const haveIds = new Set((await DB.fileIds()).map(String));
+    const need = v.auds.filter((a) => a.ref && !a.blob && !haveIds.has(a.id));
+    if (!need.length) return;
+    if (!navigator.onLine) throw new Error('offline');
+    await getToken('');
+    const folder = await driveFolder();
+    let i = 0;
+    for (const a of need) {
+      toast('מוריד הקלטות מ-Drive… ' + (++i) + '/' + need.length);
+      const f = await driveFindAud(folder, a.id);
+      if (!f) throw new Error('missing ' + a.id);
+      const raw = await (await gfetch(GAPI + 'files/' + f.id + '?alt=media')).arrayBuffer();
+      if (raw.byteLength !== a.size) throw new Error('size ' + a.id);
+      a.blob = new Blob([raw], { type: a.mime });
+    }
+  }
+  async function driveUpload(blob, name) {
+    const folder = await driveFolder();
+    await driveUploadFile(blob, name, 'application/json', folder);
+    // הגיבויים הישנים (מעבר ל-15 האחרונים) עוברים לאשפה של Drive (אפשר לשחזר משם 30 יום). ההקלטות נשארות.
     try {
-      const list = await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + ' in parents and trashed=false', orderBy: 'createdTime desc', fields: 'files(id,name)', pageSize: '100' }));
+      const list = await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + " in parents and trashed=false and name contains 'machberet-'", orderBy: 'createdTime desc', fields: 'files(id,name)', pageSize: '100' }));
       for (const f of (list.files || []).filter((x) => x.name.startsWith('machberet-')).slice(DRIVE_KEEP)) {
         await gfetch(GAPI + 'files/' + f.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' });
       }
@@ -5905,9 +6037,9 @@
   // מכין גיבוי של הכול ושם אותו בתיבת היציאה (מחליף גיבוי קודם שעוד לא עלה)
   async function queueDrive() {
     const sig = libSig();
-    const { blob } = await buildBackup({});
+    const { blob, refs } = await buildBackup({}, true);
     const created = Date.now();
-    await persist(() => DB.putFile({ id: OUTBOX, name: 'machberet-backup-' + fileStamp() + '.json', blob, created, sig }));
+    await persist(() => DB.putFile({ id: OUTBOX, name: 'machberet-backup-' + fileStamp() + '.json', blob, created, sig, refs }));
     drv.lastQ = created;
   }
   function scheduleRetry() {
@@ -5927,6 +6059,13 @@
       drv.state = 'up';
       refreshDriveUI();
       await getToken('');
+      // קודם ההקלטות (קבצים נפרדים), ורק אז הגיבוי שמפנה אליהן
+      if (!await driveAudios(rec.refs || [])) { // הקלטה נמחקה/השתנתה מאז שהגיבוי נבנה: בונים מחדש
+        drv.busy = false;
+        backupBusy = true;
+        try { await queueDrive(); } finally { backupBusy = false; }
+        return await driveFlush();
+      }
       await driveUpload(rec.blob, rec.name);
       const now = await DB.getFile(OUTBOX); // אם בינתיים נוסף גיבוי חדש יותר, הוא נשאר בתיבה
       if (now && now.created === rec.created) await persist(() => DB.delFiles([OUTBOX]));
@@ -6055,7 +6194,7 @@
     try {
       await getToken('restore');
       const folder = await driveFolder();
-      files = (await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + ' in parents and trashed=false', orderBy: 'createdTime desc', fields: 'files(id,name,size,createdTime)', pageSize: '50' }))).files || [];
+      files = (await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + " in parents and trashed=false and name contains 'machberet-'", orderBy: 'createdTime desc', fields: 'files(id,name,size,createdTime)', pageSize: '50' }))).files || [];
     } catch (err) {
       console.error(err);
       if (await dialog({ title: driveError(err), ok: 'נסה שוב' })) driveRestore();
@@ -7330,13 +7469,25 @@
       if (blob.size > 14e6) throw aiErr('big');
       const mime = (m.mime || 'audio/webm').split(';')[0].replace('audio/mp4', 'audio/m4a');
       const data = await blobB64(blob);
-      const text = await gemini({
-        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: TR_PROMPT }] }],
-        generationConfig: { responseMimeType: 'application/json', responseSchema: TR_SCHEMA },
-      }, 345000);
-      const segs = trSegs(text, m.dur / 1000);
+      let segs, model;
+      try {
+        const text = await gemini({
+          contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: TR_PROMPT }] }],
+          generationConfig: { responseMimeType: 'application/json', responseSchema: TR_SCHEMA },
+        }, 345000);
+        segs = trSegs(text, m.dur / 1000);
+        model = aiUsed;
+      } catch (e) {
+        // מכסה / עומס / איטי גם במודל הקל: Whisper דרך Groq (אם המפתח שמור בסקריפט)
+        if (!(e && ['quota', 'busy', 'slow'].includes(e.ai))) throw e;
+        try { segs = await whisper(mime, data, m.dur / 1000); } catch (w) {
+          console.error('whisper', w);
+          throw w && (w.ai === 'nokey' || w.ai === 'oldscript') ? e : w; // אין Groq: השגיאה המקורית של Gemini
+        }
+        model = 'whisper';
+      }
       if (!segs.length) throw aiErr('empty');
-      m.tr = { segs: segs.slice(), model: aiModel(), at: Date.now() };
+      m.tr = { segs: segs.slice(), model, at: Date.now() };
       if (segs.title) m.tr.title = segs.title;
       delete m.trq;
       nb.updated = Date.now();
@@ -7349,7 +7500,7 @@
       else {
         if (e && e.ai === 'script' && Date.now() - t0 > 200000) e.ai = 'slow'; // הסקריפט נעצר אחרי 6 דקות
         st.n++;
-        const retry = ['net', 'slow', 'quota', 'gemini', 'empty', 'offline'].includes(e && e.ai) && st.n < 6;
+        const retry = ['net', 'slow', 'quota', 'wquota', 'busy', 'groq', 'gemini', 'empty', 'offline'].includes(e && e.ai) && st.n < 6;
         st.err = aiErrText(e);
         st.s = 'err';
         st.auto = retry;
@@ -7361,6 +7512,52 @@
     trSchedule(ok ? 300 : 1500);
   }
   window.addEventListener('online', () => trSchedule(1000));
+  // ----- Whisper (Groq) דרך הסקריפט: גיבוי לתמלול כשנגמרת המכסה של Gemini -----
+  async function scriptOp(body, ms) {
+    const s = scriptCfg();
+    if (!s) throw aiErr('noscript');
+    if (!navigator.onLine) throw aiErr('offline');
+    let r;
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms || 150000);
+    try {
+      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ key: s.key }, body)), cache: 'no-store', redirect: 'follow', signal: ac.signal });
+    } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
+    if (!r.ok) throw aiErr('net', 'script ' + r.status);
+    const j = await r.json().catch(() => null);
+    if (!j) throw aiErr('script');
+    if (j.error) {
+      console.error(body.op, j);
+      const st = +j.status || 0;
+      const e = aiErr(j.error === 'groq' ? (st === 429 ? 'wquota' : st === 413 ? 'big' : st >= 500 ? 'busy' : 'groq') : j.error === 'nokey' ? 'nokey' : j.error === 'key' ? 'script' : 'net', j.message);
+      e.status = st || j.error;
+      throw e;
+    }
+    if (!j.result) throw aiErr('oldscript'); // סקריפט ישן מחזיר טוקן
+    return j.result;
+  }
+  async function whisper(mime, data, dur) {
+    toast('Gemini לא זמין, מתמלל ב-Whisper…');
+    const res = await scriptOp({ op: 'whisper', mime, data, lang: 'he', prompt: 'הרצאה באוניברסיטה, הנדסת חשמל. מונחים באנגלית נשארים באנגלית.' }, 345000);
+    const segs = [];
+    let last = 0;
+    for (const s of res.segments || []) {
+      const t = String(s.text || '').trim();
+      if (!t || (s.ns > 0.6 && s.lp < -0.7)) continue; // שקט ש-Whisper "שמע" בו משהו
+      let st = Math.max(last, +s.start || 0);
+      if (dur && st > dur + 5) st = last;
+      last = st;
+      segs.push([st, t.slice(0, 4000)]);
+    }
+    segs.title = '';
+    // כותרת: Whisper לא נותן. בקשה קצרה למודל הקל (אם יש לו מכסה); אחרת הכותרת תגיע מהסיכום
+    if (segs.length) {
+      try {
+        const txt = segs.map((x) => x[1]).join(' ').slice(0, 30000);
+        segs.title = cleanTitle(await gemini2({ contents: [{ role: 'user', parts: [{ text: 'זה תמלול של הרצאה. כתוב רק כותרת בעברית לנושאים העיקריים שנלמדו (1 עד 4), כל אחד בכמה מילים, מופרדים ב-" · ". בלי שום טקסט נוסף.\n\n' + txt }] }] }, 30000, liteModel()));
+      } catch (e) { console.error('title', e); }
+    }
+    return segs;
+  }
   function trRefresh(nb) {
     if (trView && trView.nb === nb) renderTr();
     if (recDlgNb === nb && !recDlg.hidden) renderRecList();
@@ -7418,6 +7615,12 @@
       if (g.length > 1) { const h = document.createElement('h4'); h.textContent = 'חלק ' + (i + 1) + '/' + g.length; trBody.appendChild(h); }
       const off = (m.start - t0) / 1000;
       if (m.tr) {
+        if (m.tr.model === 'whisper') {
+          const w = document.createElement('p');
+          w.className = 'tr-src';
+          w.textContent = 'תומלל ב-Whisper (המכסה של Gemini נגמרה)';
+          trBody.appendChild(w);
+        }
         m.tr.segs.forEach(([s, t], si) => {
           const row = document.createElement('div');
           row.className = 'tr-seg' + (trView.q && t.toLowerCase().includes(trView.q) ? ' hit' : '');
