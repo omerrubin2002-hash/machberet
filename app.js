@@ -2061,7 +2061,7 @@
     'בלי LaTeX: כתוב נוסחאות בטקסט רגיל עם סימנים כמו ², √, ×, ÷, π. אפשר כותרות קצרות ורשימות.';
   let explaining = false;
   async function explainSelection() {
-    if (!sel || !sel.poly || explaining) return;
+    if (!sel || !sel.poly || (explaining && !aiDlg.hidden)) return; // חלון נסגר = אפשר לשאול מחדש (התשובה הישנה לא תוצג)
     explaining = true;
     aiNb = curNb;
     aiShow('הסבר', null);
@@ -2140,7 +2140,7 @@
   let asking = false;
   async function askNotebook(q0) {
     const nb = curNb;
-    if (!nb || asking) return;
+    if (!nb || (asking && !aiDlg.hidden)) return;
     if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
     const q = q0 || (await dialog({ title: 'שאלה על המחברת "' + nb.name + '"\nGemini רואה את העמודים, התמלולים והסיכומים.', input: '', placeholder: 'למשל: מה ההגדרה של גבול?', ok: 'שאלה' }) || {}).text;
     if (!q || !q.trim()) return;
@@ -2214,6 +2214,7 @@
     aiDlg.hidden = false;
   }
   $('#aiClose').addEventListener('click', () => { aiToken++; aiDlg.hidden = true; });
+  aiDlg.addEventListener('pointerdown', (e) => { if (e.target === aiDlg) { aiToken++; aiDlg.hidden = true; } }); // הקשה מחוץ לחלון = סגירה
   $('#aiCopy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(aiText); toast('הועתק'); } catch (e) { toast('לא הצלחתי להעתיק'); }
   });
@@ -6105,7 +6106,7 @@
   let summing = false;
   // items = [{ nb, g }] (אפשר ממחברות שונות). סיכום משותף נשמר במחברת של ההקלטה הראשונה
   async function summarizeItems(items, kind, fresh) {
-    if (summing || !items.length) return;
+    if ((summing && !aiDlg.hidden) || !items.length) return;
     const multi = items.length > 1, cross = items.some((x) => x.nb !== items[0].nb);
     const nb = items[0].nb, groups = items.map((x) => x.g);
     const ids = groups.map((g) => g[0].id);
@@ -6144,6 +6145,14 @@
   $('#trSumA').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'a'); });
   $('#trSumB').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'b'); });
   const grpTitle = (nb, g) => recName(nb, g[0]).replace(/ · חלק.*$/, '');
+  // מספר ההקלטה במחברת שלה ("2"), ועם שם המחברת אם היא לא המחברת של השורה ("פיזיקה 3")
+  function recShort(id, here) {
+    for (const n of lib.notebooks.values()) {
+      const gi = recGroups(n).findIndex((g) => g[0].id === id);
+      if (gi >= 0) return (n === here ? '' : n.name + ' ') + (gi + 1);
+    }
+    return '?';
+  }
   function findMulti(ids) { // סיכום משותף שמור בדיוק לקבוצה הזו
     for (const n of lib.notebooks.values()) for (const x of n.msum || []) {
       if (x && Array.isArray(x.ids) && x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)) && (x.a || x.b)) return x;
@@ -6240,10 +6249,16 @@
           const t2 = document.createElement('span');
           t2.className = 'lrec-st';
           const done = g.every((m) => m.tr), some = g.some((m) => m.tr || m.trq);
-          const inMulti = [...lib.notebooks.values()].some((n2) => (n2.msum || []).some((s) => s && Array.isArray(s.ids) && s.ids.includes(first.id) && (s.a || s.b)));
+          // סיכומים משותפים שההקלטה הזו בהם: "משותף 1+2+4 ✓" (שם מחברת אם ההקלטה ממחברת אחרת)
+          const multis = [];
+          for (const n2 of lib.notebooks.values()) for (const s of n2.msum || []) {
+            if (!(s && Array.isArray(s.ids) && s.ids.includes(first.id) && (s.a || s.b))) continue;
+            multis.push(s.ids.map((id) => recShort(id, nb)).join('+'));
+          }
+          const inMulti = multis.length > 0;
           const sm = first.sum || {};
           t2.textContent = live ? 'מקליט עכשיו' : !done ? (some ? 'בתמלול…' : 'לא תומלל') :
-            'תומלל ✓' + (sm.a ? ' · סיכום ✓' : '') + (sm.b ? ' · מורחב ✓' : '') + (inMulti ? ' · בסיכום משותף ✓' : '') + (!sm.a && !sm.b && !inMulti ? ' · עוד לא סוכם' : '');
+            'תומלל ✓' + (sm.a ? ' · סיכום ✓' : '') + (sm.b ? ' · מורחב ✓' : '') + multis.map((t) => ' · משותף ' + t + ' ✓').join('') + (!sm.a && !sm.b && !inMulti ? ' · עוד לא סוכם' : '');
           if (done && (sm.a || sm.b || inMulti)) t2.classList.add('done');
           info2.append(t1, t2);
           if (x.snip && x.snip.length) {
