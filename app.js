@@ -110,8 +110,10 @@
       })(),
     };
   })();
-  mctx = settings.fastInk ? mainC.getContext('2d', { desynchronized: true }) : mainC.getContext('2d', { alpha: false });
-  octx = overC.getContext('2d');
+  // הדף מצויר בקנבס רגיל (גלילה חלקה). הקו שכותבים עכשיו מצויר בשכבה העליונה, ובמצב "כתיבה מהירה" היא
+  // בהשהיה נמוכה (desynchronized). קודם כל הדף היה desynchronized, וזה האט את הגלילה בטאבלט.
+  mctx = mainC.getContext('2d', { alpha: false });
+  octx = settings.fastInk ? overC.getContext('2d', { desynchronized: true }) : overC.getContext('2d');
   function saveSettings() {
     try { localStorage.setItem('machberet.settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
   }
@@ -941,17 +943,7 @@
     const vx0 = Math.max(0, -ox / s), vy0 = Math.max(0, -oy / s);
     const vx1 = Math.min(PAGE_W, (W - ox) / s), vy1 = Math.min(PAGE_H, (H - oy) / s);
     if (vx1 > vx0 && vy1 > vy0) {
-      drawPage(ctx, 1 / s, vx0, vy0, vx1, vy1);
-      if (live && live.n && live.type !== 'hl') { // מדגש בזמן כתיבה מצויר בשכבה העליונה
-        const p = new Path2D();
-        startDot(p, live.pts, live.n, live);
-        for (let i = 0; i < live.next; i++) emitSegment(p, live.pts, live.n, i, live);
-        ctx.save();
-        ctx.beginPath(); ctx.rect(0, 0, PAGE_W, PAGE_H); ctx.clip();
-        applyInk(ctx, live);
-        ctx.fill(p);
-        ctx.restore();
-      }
+      drawPage(ctx, 1 / s, vx0, vy0, vx1, vy1); // הקו שכותבים עכשיו נמצא בשכבה העליונה, לא כאן
     }
     rendered = { s, ox, oy };
     fromCache = false;
@@ -1196,20 +1188,20 @@
     L.n++;
   }
 
-  // מצייר על הקנבס הראשי רק מקטעים סופיים (שלא ישתנו), ואת "הזנב" על שכבה עליונה
+  // כל הקו שכותבים עכשיו מצויר בשכבה העליונה: המקטעים הסופיים נצברים ב-L.done, ו"הזנב" (שעוד משתנה) מעליהם.
+  // בהרמת העט הקו עובר לקנבס הראשי.
   function liveDraw() {
     const L = live;
     if (L.type === 'hl') { liveDrawHL(); return; }
-    const p = new Path2D();
-    let any = false;
     const brush = L.type === 'brush', tl = brushTL(L.size);
-    // במכחול: הקטע האחרון (באורך ההתחדדות) נשאר בשכבה העליונה עד הרמת העט
+    // במכחול: הקטע האחרון (באורך ההתחדדות) נשאר ב"זנב" עד הרמת העט
     while (L.next <= L.n - 4 && (!brush || L.arc[L.n - 1] - L.arc[L.next + 1] > tl)) {
-      emitSegment(p, L.pts, L.n, L.next, L); L.next++; any = true;
+      emitSegment(L.done, L.pts, L.n, L.next, L); L.next++;
     }
-    if (any) fillWorld(mctx, p, L);
-
+    overlayDirty = true;
     clearOverlay();
+    fillWorld(octx, L.done, L);
+    overlayDirty = true;
     const k = Math.max(0, L.next - 2);
     const tail = L.pts.slice(k * 3);
     const tn = tail.length / 3;
@@ -1255,13 +1247,32 @@
       type: hl ? 'hl' : settings.penType, color: k.color,
       size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx],
       smart: hl && settings.hl.mode === 'smart',
-      hlPath: null,
+      hlPath: null, done: null,
     };
+    if (inkClearRaf) { cancelAnimationFrame(inkClearRaf); inkClearRaf = 0; }
     addLivePoint(x, y, pressureOf(e));
     const p = new Path2D();
     startDot(p, live.pts, live.n, live);
     if (hl) { live.hlPath = p; liveDrawHL(); }
-    else fillWorld(mctx, p, live);
+    else {
+      live.done = p;
+      overlayDirty = true; clearOverlay();
+      fillWorld(octx, p, live);
+      overlayDirty = true;
+    }
+  }
+  // אחרי שהקו צויר בקנבס הראשי: מנקים את השכבה העליונה רק אחרי 2 פריימים, כדי שהקו לא "יהבהב"
+  // (השכבה העליונה מתעדכנת מיד, והקנבס הראשי רק בפריים הבא)
+  let inkClearRaf = 0;
+  function clearInkSoon() {
+    if (inkClearRaf) cancelAnimationFrame(inkClearRaf);
+    inkClearRaf = requestAnimationFrame(() => {
+      inkClearRaf = requestAnimationFrame(() => {
+        inkClearRaf = 0;
+        if (live || sel) return;
+        overlayDirty = true; clearOverlay();
+      });
+    });
   }
 
   function finishStroke() {
@@ -1275,20 +1286,14 @@
         if (hits.length) { overlayDirty = true; clearOverlay(); commit({ add: [], remove: hits }); requestRender(); return; }
       }
       const st = makeStroke({ id: newId(), page: curPage, type: 'hl', color: L.color, size: L.size, pts: Float32Array.from(L.smart ? smartPts(L) : L.pts) });
-      overlayDirty = true; clearOverlay();
       fillWorld(mctx, (st.path = buildPath(st)), st);
+      clearInkSoon();
       commit({ add: [st], remove: [] }, true);
       return;
     }
     const st = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, pts: Float32Array.from(L.pts) });
-    let p;
-    if (st.type === 'brush' && st.total * 0.45 < brushTL(st.size)) p = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש
-    else {
-      p = new Path2D();
-      for (let i = L.next; i < L.n - 1; i++) emitSegment(p, st.pts, st.n, i, st);
-    }
-    fillWorld(mctx, p, st);
-    clearOverlay();
+    fillWorld(mctx, (st.path = buildPath(st)), st); // כל הקו לקנבס הראשי
+    clearInkSoon();
     if (isScribble(st)) {
       const hits = scribbleHits(st);
       if (hits.length) { commit({ add: [], remove: hits }); requestRender(); return; }
