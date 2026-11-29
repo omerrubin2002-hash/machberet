@@ -1979,14 +1979,23 @@
   const aiModel = () => settings.ai.model.trim() || GEMINI_MODEL;
   function aiErr(code, msg) { const e = new Error(msg || code); e.ai = code; return e; }
   // req = גוף בקשת generateContent. מחזיר את הטקסט של התשובה
+  // נגמרה המכסה החינמית של המודל: מנסים פעם אחת מודל קל עם מכסה משלו (מהיר, קצת פחות חכם)
+  const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
   async function gemini(req, ms) {
+    try { return await gemini1(req, ms, aiModel()); } catch (e) {
+      if (!(e && e.ai === 'quota') || aiModel() === GEMINI_FALLBACK) throw e;
+      toast('המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK);
+      return gemini1(req, ms, GEMINI_FALLBACK);
+    }
+  }
+  async function gemini1(req, ms, model) {
     const s = scriptCfg();
     if (!s) throw aiErr('noscript');
     if (!navigator.onLine) throw aiErr('offline');
     let r;
     const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms || 150000);
     try {
-      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model: aiModel(), req }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
+      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model, req }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
     } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
     if (!r.ok) throw aiErr('net', 'script ' + r.status);
     let j = null;
@@ -2009,7 +2018,7 @@
       script: 'הסקריפט ב-Google לא מאושר או שהקוד שגוי.',
       oldscript: 'הסקריפט ב-Google עוד לא עודכן ל-Gemini.',
       nokey: 'המפתח של Gemini עוד לא נשמר בסקריפט.',
-      quota: 'הגעת למגבלת השימוש החינמית של Gemini לעכשיו. אפשר לנסות שוב עוד קצת.',
+      quota: 'הגעת למגבלת השימוש החינמית של Gemini (גם במודל הגיבוי). המגבלה היומית מתאפסת בסביבות 10:00 בבוקר. אפשר לנסות שוב אז.',
       model: 'שם המודל בהגדרות לא קיים (הגדרות ← Gemini).',
       safety: 'Gemini סירב לענות על זה.',
       empty: 'Gemini לא החזיר תשובה.',
@@ -6135,11 +6144,18 @@
   $('#trSumA').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'a'); });
   $('#trSumB').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'b'); });
   const grpTitle = (nb, g) => recName(nb, g[0]).replace(/ · חלק.*$/, '');
+  function findMulti(ids) { // סיכום משותף שמור בדיוק לקבוצה הזו
+    for (const n of lib.notebooks.values()) for (const x of n.msum || []) {
+      if (x && Array.isArray(x.ids) && x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)) && (x.a || x.b)) return x;
+    }
+    return null;
+  }
   async function multiSummary(items) {
     if (items.length < 2) { toast('סמן לפחות שתי הקלטות'); return; }
     const missing = items.filter((x) => !x.g.every((m) => m.tr));
     if (missing.length) { info('צריך קודם לתמלל: ' + missing.map((x) => x.nb.name + ' · ' + grpTitle(x.nb, x.g)).join(', ') + '.'); return; }
-    const kind = await dialog({ title: 'סיכום משותף של ' + items.length + ' הקלטות', list: [{ label: 'סיכום (רק מההרצאות)', value: 'a' }, { label: 'סיכום מורחב (עם תוספות)', value: 'b' }] });
+    const f = findMulti(items.map((x) => x.g[0].id)) || {};
+    const kind = await dialog({ title: 'סיכום משותף של ' + items.length + ' הקלטות\n✓ = כבר שמור', list: [{ label: 'סיכום (רק מההרצאות)' + (f.a ? ' ✓' : ''), value: 'a' }, { label: 'סיכום מורחב (עם תוספות)' + (f.b ? ' ✓' : ''), value: 'b' }] });
     if (kind !== 'a' && kind !== 'b') return;
     summarizeItems(items, kind);
   }
@@ -6173,7 +6189,8 @@
     const sb = document.createElement('button');
     sb.className = 'tbtn';
     const n = libRecChecked.size;
-    sb.textContent = n >= 2 ? 'סיכום משותף (' + n + ')' : 'סיכום משותף';
+    const savedM = n >= 2 && findMulti([...libRecChecked]);
+    sb.textContent = n >= 2 ? 'סיכום משותף (' + n + ')' + (savedM ? ' ✓' : '') : 'סיכום משותף';
     sb.disabled = n < 2;
     sb.addEventListener('click', () => multiSummary(items.filter((x) => libRecChecked.has(x.g[0].id))));
     head.append(hint, sb);
@@ -6223,7 +6240,11 @@
           const t2 = document.createElement('span');
           t2.className = 'lrec-st';
           const done = g.every((m) => m.tr), some = g.some((m) => m.tr || m.trq);
-          t2.textContent = live ? 'מקליט עכשיו' : done ? 'תומלל ✓' + (first.sum ? ' · יש סיכום' : '') : some ? 'בתמלול…' : 'לא תומלל';
+          const inMulti = [...lib.notebooks.values()].some((n2) => (n2.msum || []).some((s) => s && Array.isArray(s.ids) && s.ids.includes(first.id) && (s.a || s.b)));
+          const sm = first.sum || {};
+          t2.textContent = live ? 'מקליט עכשיו' : !done ? (some ? 'בתמלול…' : 'לא תומלל') :
+            'תומלל ✓' + (sm.a ? ' · סיכום ✓' : '') + (sm.b ? ' · מורחב ✓' : '') + (inMulti ? ' · בסיכום משותף ✓' : '') + (!sm.a && !sm.b && !inMulti ? ' · עוד לא סוכם' : '');
+          if (done && (sm.a || sm.b || inMulti)) t2.classList.add('done');
           info2.append(t1, t2);
           if (x.snip && x.snip.length) {
             const s3 = document.createElement('span');
@@ -6241,7 +6262,8 @@
           pb.addEventListener('click', () => playInNb(nb, first, 0));
           const sbtn = document.createElement('button');
           sbtn.className = 'lrec-sum';
-          sbtn.textContent = 'סיכום';
+          sbtn.textContent = sm.a || sm.b ? 'סיכום ✓' : 'סיכום';
+          if (sm.a || sm.b) sbtn.classList.add('done');
           sbtn.disabled = live;
           sbtn.addEventListener('click', async () => {
             if (!done) { info('צריך קודם לתמלל את ההקלטה (הקשה על השורה).'); return; }
