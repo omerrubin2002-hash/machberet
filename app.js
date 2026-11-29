@@ -1944,7 +1944,7 @@
   function selMenuItems(cx, cy) {
     const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
-    if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', convertSelection]);
+    if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     items.push(['מחיקה', deleteSelection]);
@@ -1966,30 +1966,36 @@
     }
     return inkPlugin;
   }
-  let inkReady = false, converting = false;
+  const inkReady = new Set();
+  let converting = false;
   // מחלק את הקווים לשורות לפי חפיפה אנכית (כתב בשורה אחת מזוהה הכי טוב)
+  // בתוך כל שורה הקווים נשארים בסדר שבו נכתבו (הזיהוי תלוי בסדר הזה)
   function inkLines(list) {
-    const L = [];
+    const L = [], order = new Map(list.map((st, i) => [st, i]));
     for (const st of list.slice().sort((a, b) => a.bbox[1] - b.bbox[1])) {
       const y0 = st.bbox[1], y1 = st.bbox[3], h = Math.max(1, y1 - y0);
       const line = L.find((l) => Math.min(l.y1, y1) - Math.max(l.y0, y0) > Math.min(h, l.y1 - l.y0) * 0.4);
       if (line) { line.items.push(st); line.y0 = Math.min(line.y0, y0); line.y1 = Math.max(line.y1, y1); }
       else L.push({ items: [st], y0, y1 });
     }
+    for (const l of L) l.items.sort((a, b) => order.get(a) - order.get(b));
     return L.sort((a, b) => a.y0 - b.y0);
   }
-  async function convertSelection() {
+  function convertMenu(cx, cy) {
+    showCtx(cx, cy, [['עברית', () => convertSelection('he')], ['English', () => convertSelection('en')]]);
+  }
+  async function convertSelection(lang) {
     if (!sel || busy() || converting) return;
     const P = inkRec(); if (!P) return;
     const S = sel, ink = S.items.filter((st) => !st.img && st.type !== 'hl');
     if (!ink.length) return;
     converting = true;
     try {
-      if (!inkReady) {
+      if (!inkReady.has(lang)) {
         toast('מכין זיהוי כתב יד…');
-        try { await P.prepare({ lang: 'he' }); inkReady = true; } catch (err) {
+        try { await P.prepare({ lang }); inkReady.add(lang); } catch (err) {
           console.error(err);
-          info(navigator.onLine ? 'לא הצלחתי להכין את זיהוי כתב היד. נסה שוב.' : 'בפעם הראשונה צריך אינטרנט כדי להוריד את זיהוי העברית. התחבר ונסה שוב.');
+          info(navigator.onLine ? 'לא הצלחתי להכין את זיהוי כתב היד. נסה שוב.' : 'בפעם הראשונה בכל שפה צריך אינטרנט כדי להוריד את הזיהוי. התחבר ונסה שוב.');
           return;
         }
       }
@@ -1997,13 +2003,13 @@
       for (const l of lines) {
         const strokes = l.items.map((st) => { const a = []; for (let i = 0; i < st.pts.length; i += 3) a.push(+st.pts[i].toFixed(2), +st.pts[i + 1].toFixed(2)); return a; });
         const x0 = Math.min(...l.items.map((s) => s.bbox[0])), x1 = Math.max(...l.items.map((s) => s.bbox[2]));
-        const r = await P.recognize({ lang: 'he', strokes, w: x1 - x0, h: l.y1 - l.y0 });
+        const r = await P.recognize({ lang, strokes, w: x1 - x0, h: l.y1 - l.y0 });
         const t = ((r && r.candidates) || [])[0];
         if (t) texts.push({ t, h: l.y1 - l.y0 });
       }
       if (!texts.length) { info('לא זיהיתי טקסט בבחירה. אפשר לנסות שוב.'); return; }
       if (sel !== S) return; // הבחירה השתנתה בינתיים
-      const im = await textImage(texts, ink);
+      const im = await textImage(texts, ink, lang === 'he');
       const action = { add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) };
       commit(action);
       selectImage(im);
@@ -2014,8 +2020,8 @@
       info('ההמרה לא הצליחה. נסה שוב.');
     } finally { converting = false; }
   }
-  // מצייר את הטקסט לתמונה שקופה במקום הכתב (צמוד לימין, כמו עברית)
-  async function textImage(texts, ink) {
+  // מצייר את הטקסט לתמונה שקופה במקום הכתב (עברית צמודה לימין, אנגלית לשמאל)
+  async function textImage(texts, ink, rtl) {
     const hs = texts.map((x) => x.h).sort((a, b) => a - b), lineH = Math.max(14, Math.min(80, hs[hs.length >> 1]));
     const fs = lineH * 0.8, gap = lineH * 1.3, K = 4; // K: פיקסלים ליחידה, כדי שיהיה חד בזום
     const counts = new Map();
@@ -2030,11 +2036,11 @@
     c.width = Math.ceil(W * K); c.height = Math.ceil(H * K);
     const g = c.getContext('2d');
     g.scale(K, K);
-    g.font = font(fs); g.fillStyle = color; g.direction = 'rtl'; g.textAlign = 'right'; g.textBaseline = 'top';
-    texts.forEach((x, i) => g.fillText(x.t, W - pad, pad + i * gap + fs * 0.1));
+    g.font = font(fs); g.fillStyle = color; g.direction = rtl ? 'rtl' : 'ltr'; g.textAlign = rtl ? 'right' : 'left'; g.textBaseline = 'top';
+    texts.forEach((x, i) => g.fillText(x.t, rtl ? W - pad : pad, pad + i * gap + fs * 0.1));
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
-    const x1 = Math.max(...ink.map((s) => s.bbox[2])), y0 = Math.min(...ink.map((s) => s.bbox[1]));
-    const box = { cx: x1 - W / 2, cy: y0 + H / 2, iw: W, ih: H };
+    const x0 = Math.min(...ink.map((s) => s.bbox[0])), x1 = Math.max(...ink.map((s) => s.bbox[2])), y0 = Math.min(...ink.map((s) => s.bbox[1]));
+    const box = { cx: rtl ? x1 - W / 2 : x0 + W / 2, cy: y0 + H / 2, iw: W, ih: H };
     return makeImg({
       id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
       ink: { text: texts.map((x) => x.t).join('\n'), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, pts: Array.from(st.pts) })) },
