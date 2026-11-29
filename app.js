@@ -1,16 +1,17 @@
 'use strict';
 (function () {
   // ===================== קבועים =====================
-  const PAGE_W = 1000, PAGE_H0 = 1425, GRID = 25; // גובה = 57 משבצות שלמות
+  const PAGE_W0 = 1000, PAGE_H0 = 1425, GRID = 25; // גובה = 57 משבצות שלמות
   let PAGE_H = PAGE_H0; // גובה העמוד הנוכחי (דף שגדל מתארך)
-  const LINE_GAP = 35, LINE_TOP = 105, MARGIN_X = PAGE_W - 75; // דף שורות (קו שוליים מימין)
+  let PAGE_W = PAGE_W0; // רוחב העמוד הנוכחי (דף אינסופי מתרחב)
+  const LINE_GAP = 35, LINE_TOP = 105, MARGIN_X = PAGE_W0 - 75; // דף שורות (קו שוליים מימין)
   const PAPER = {
     light: { page: '#ffffff', grid: '#d3deea', line: '#c5d3e3', margin: '#f0b4b4', desk: '#e9e7e2', engMinor: '#d6eadb', engMajor: '#9ccaa5', div: '#9fb3c8' },
     dark: { page: '#1f2023', grid: '#353d48', line: '#3b4656', margin: '#6b3c3c', desk: '#121214', engMinor: '#253229', engMajor: '#3e5c45', div: '#5a6b80' },
   };
   const PAPER_TYPES = ['blank', 'lines', 'grid', 'eng', 'cornell'];
   const ENG_MINOR = 12.5, ENG_MAJOR = 62.5;               // הנדסאי: משבצת קטנה, וקו עבה כל 5
-  const CORNELL_X = PAGE_W - 280; // קורנל: עמודת הערות מימין, סיכום 270 מעל תחתית הדף
+  const CORNELL_X = PAGE_W0 - 280; // קורנל: עמודת הערות מימין, סיכום 270 מעל תחתית הדף
   const PEN_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil'];
   const PEN_SIZES = [1.5, 2.5, 3.5, 5, 7, 10];   // עובי בסיס ביחידות דף (דף = 1000 יחידות רוחב)
   const PEN_DOTS = [3, 4.5, 6, 8, 10.5, 13];     // גודל הנקודה בכפתור
@@ -98,6 +99,9 @@
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
+      // ציור באצבע: auto = רק במכשיר שהעט עוד לא נגע בו אף פעם (penSeen), on = תמיד, off = אף פעם
+      finger: ['auto', 'on', 'off'].includes(s.finger) ? s.finger : 'auto',
+      penSeen: !!s.penSeen,
       lastInk: s.lastInk === 'hl' ? 'hl' : 'pen',
       penType: PEN_TYPES.includes(s.penType) ? s.penType : 'fountain',
       pens,
@@ -419,6 +423,7 @@
   // ברזולוציה שמתאימה לזום, אחת בכל פעם, ולא בזמן שהעט כותב.
   function baseH(pg) { return pg && pg.bg ? pg.bg.h : PAGE_H0; }
   function pageH(pg) { return (pg && pg.h) || baseH(pg); }
+  function pageW(pg) { return (pg && !pg.bg && pg.w > PAGE_W0 && pg.w) || PAGE_W0; } // דף אינסופי: רחב יותר
   let pdfjsP = null;
   function loadPdfjs() {
     if (!pdfjsP) {
@@ -760,13 +765,16 @@
   const GAP = 30;
   const others = new Map(); // id -> { strokes, cache }
   const contOn = () => !!(settings.continuous && curNb && !loading);
-  function withH(h, fn) { const sv = PAGE_H; PAGE_H = h; try { return fn(); } finally { PAGE_H = sv; } }
+  function withH(h, fn, w) {
+    const sv = PAGE_H, sw = PAGE_W; PAGE_H = h; PAGE_W = w || PAGE_W0;
+    try { return fn(); } finally { PAGE_H = sv; PAGE_W = sw; }
+  }
   function stackPages() {
     const out = [];
     let y = 0, cur = 0;
     for (const pg of curNb.pages) {
-      const h = pg.id === curPage ? PAGE_H : pageH(pg);
-      out.push({ pg, y, h });
+      const h = pg.id === curPage ? PAGE_H : pageH(pg), w = pg.id === curPage ? PAGE_W : pageW(pg);
+      out.push({ pg, y, h, w });
       if (pg.id === curPage) cur = y;
       y += h + GAP;
     }
@@ -807,8 +815,8 @@
   const otherScale = (h) => Math.min(1, 4096 / h);
   function otherCache(o, info) {
     if (info.cache) return info.cache;
-    const cs = otherScale(o.h), c = document.createElement('canvas');
-    c.width = Math.ceil(PAGE_W * cs); c.height = Math.ceil(o.h * cs);
+    const cs = Math.min(otherScale(o.h), 4096 / o.w), c = document.createElement('canvas');
+    c.width = Math.ceil(o.w * cs); c.height = Math.ceil(o.h * cs);
     const g = c.getContext('2d');
     g.setTransform(cs, 0, 0, cs, 0, 0);
     withH(o.h, () => {
@@ -818,7 +826,7 @@
       for (const im of info.images) drawImg(g, im);
       for (const st of info.strokes) drawInk(g, st);
       g.restore();
-    });
+    }, o.w);
     info.cache = c;
     return c;
   }
@@ -826,18 +834,19 @@
     if (!contOn()) return;
     preloadNeighbors();
     const vy0 = -view.oy / s, vy1 = (H - view.oy) / s;
-    const vx0 = Math.max(0, -view.ox / s), vx1 = Math.min(PAGE_W, (W - view.ox) / s);
+    const vx0 = Math.max(0, -view.ox / s);
     for (const o of stackPages()) {
       if (o.pg.id === curPage || o.rel > vy1 || o.rel + o.h < vy0) continue;
+      const vx1 = Math.min(o.w, (W - view.ox) / s);
       if (!others.has(o.pg.id)) loadOther(o.pg.id);
       const info = others.get(o.pg.id);
       setWorld(ctx, view);
       ctx.translate(0, o.rel);
       ctx.globalAlpha = 1;
       ctx.fillStyle = 'rgba(0,0,0,0.10)';
-      ctx.fillRect(2 / s, 3 / s, PAGE_W, o.h);
+      ctx.fillRect(2 / s, 3 / s, o.w, o.h);
       // בתנועה: מהתמונה המוכנה. אם עוד אין, מציירים רק את החלק שעל המסך (ולא בונים תמונה של כל העמוד באמצע הגלילה)
-      if (fast && info.strokes && info.cache) { ctx.imageSmoothingEnabled = true; ctx.drawImage(info.cache, 0, 0, PAGE_W, o.h); continue; }
+      if (fast && info.strokes && info.cache) { ctx.imageSmoothingEnabled = true; ctx.drawImage(info.cache, 0, 0, o.w, o.h); continue; }
       if (info.strokes && !info.cache) scheduleWarm(400);
       const ly0 = Math.max(0, vy0 - o.rel), ly1 = Math.min(o.h, vy1 - o.rel);
       withH(o.h, () => {
@@ -848,7 +857,7 @@
         for (const im of info.images) { const b = im.bbox; if (!(b[2] < vx0 || b[0] > vx1 || b[3] < ly0 || b[1] > ly1)) drawImg(ctx, im); }
         for (const st of info.strokes) { const b = st.bbox; if (!(b[2] < vx0 || b[0] > vx1 || b[3] < ly0 || b[1] > ly1)) drawInk(ctx, st); }
         ctx.restore();
-      });
+      }, o.w);
     }
     setWorld(ctx, view);
   }
@@ -869,7 +878,7 @@
     // העמוד שעוזבים: מקבל תמונה מוקטנת מהתמונה השמורה (העתקה מהירה, במקום לצייר את כל העמוד מחדש)
     let keep = null;
     if (cacheValid && cache) {
-      const cs = otherScale(PAGE_H);
+      const cs = Math.min(otherScale(PAGE_H), 4096 / PAGE_W);
       keep = document.createElement('canvas');
       keep.width = Math.ceil(PAGE_W * cs); keep.height = Math.ceil(PAGE_H * cs);
       const kg = keep.getContext('2d');
@@ -879,7 +888,7 @@
     others.set(curPage, { strokes, images, cache: keep });
     others.delete(id);
     const pg = o.pg;
-    curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); strokes = info.strokes; images = info.images; pageDirty = false;
+    curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); PAGE_W = pageW(pg); strokes = info.strokes; images = info.images; pageDirty = false;
     settings.page = pg.id; saveSettings();
     if (curNb.last !== pg.id) { curNb.last = pg.id; saveRec('notebooks', curNb); }
     const h = historyFor(pg.id);
@@ -941,7 +950,7 @@
   // תמונה של הדף כולו, להזזה וזום חלקים (מציירים ממנה בזמן תנועה, ובסוף ציור חד)
   let cache = null, cacheValid = false, cacheScale = 1, cacheTimer = 0, fromCache = false, fastRaf = 0, cacheLow = false;
   function buildCache() {
-    const cs = Math.min(4096 / PAGE_H, Math.max(1, fitScale() * dpr * 1.25));
+    const cs = Math.min(4096 / PAGE_H, 4096 / PAGE_W, Math.sqrt(12e6 / (PAGE_W * PAGE_H)), Math.max(1, fitScale() * dpr * 1.25));
     if (cacheLow) { cache = null; cacheLow = false; } // התמונה הזמנית שייכת עכשיו לעמוד אחר: לא מציירים עליה
     if (!cache) cache = document.createElement('canvas');
     const w = Math.ceil(PAGE_W * cs), h = Math.ceil(PAGE_H * cs);
@@ -1005,8 +1014,9 @@
   }
 
   // ===================== תצוגה (זום וגלילה) =====================
-  function fitScale() { return (W - 2 * MARGIN) / PAGE_W; }
-  function minScale() { return Math.min(fitScale(), (H - 2 * MARGIN) / PAGE_H); }
+  function fitScale() { return (W - 2 * MARGIN) / PAGE_W0; }
+  // דף אינסופי: אפשר להקטין עד שכל הדף נראה
+  function minScale() { return Math.min(fitScale(), (W - 2 * MARGIN) / PAGE_W, (H - 2 * MARGIN) / PAGE_H); }
   function maxScale() { return fitScale() * 6; }
   function clampScale(s) { return Math.max(minScale(), Math.min(maxScale(), s)); }
   function clampView() {
@@ -1142,6 +1152,7 @@
     const a = undoStack.pop(); if (!a) return;
     clearSelection();
     removeStrokes(a.add); addStrokes(a.remove);
+    if (a.other) otherDel(a.other); // חלקים של אותו קו בעמוד שכן
     redoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
   function redo() {
@@ -1149,6 +1160,7 @@
     const a = redoStack.pop(); if (!a) return;
     clearSelection();
     removeStrokes(a.remove); addStrokes(a.add);
+    if (a.other) otherAdd(a.other);
     undoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
   function updateUndoUI() {
@@ -1276,6 +1288,7 @@
       }
       const st = makeStroke({ id: newId(), page: curPage, type: 'hl', color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.smart ? smartPts(L) : L.pts) });
       overlayDirty = true; clearOverlay();
+      if (crossPages(st)) return;
       fillWorld(mctx, (st.path = buildPath(st)), st);
       commit({ add: [st], remove: [] }, true);
       return;
@@ -1306,7 +1319,71 @@
       const hits = scribbleHits(st);
       if (hits.length) { commit({ add: [], remove: hits }); requestRender(); return; }
     }
+    if (crossPages(st)) return;
     commit({ add: [st], remove: [] }, true);
+  }
+
+  // ----- כתיבה בין עמודים (גלילה רציפה): קו שעובר לעמוד שכן נחתך בקצה הדף, וכל חלק נשמר בעמוד שלו -----
+  // ביטול אחד מבטל את כל החלקים (a.other = חלקים שנשמרו בעמודים אחרים)
+  function crossPages(st) {
+    if (!contOn() || (st.bbox[1] >= -1 && st.bbox[3] <= PAGE_H + 1)) return false;
+    const sp = stackPages(), p = st.pts, n = st.n;
+    const which = (y) => { // העמוד של הנקודה; ברווח שבין עמודים: הקרוב
+      let best = null, bd = Infinity;
+      for (const o of sp) {
+        const d = y < o.rel ? o.rel - y : y > o.rel + o.h ? y - o.rel - o.h : 0;
+        if (d < bd) { bd = d; best = o; }
+      }
+      return best;
+    };
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i < n; i++) {
+      const x = p[i * 3], y = p[i * 3 + 1], pr = p[i * 3 + 2], o = which(y);
+      if (!cur || cur.o !== o) {
+        if (cur && i > 0) { // נקודת חיתוך בקצה של כל אחד מהעמודים
+          const x0 = p[i * 3 - 3], y0 = p[i * 3 - 2], pa = cur.o, down = o.rel > pa.rel;
+          const ea = down ? pa.rel + pa.h : pa.rel, eb = down ? o.rel : o.rel + o.h;
+          const at = (ey) => (y === y0 ? x : x0 + (x - x0) * Math.max(0, Math.min(1, (ey - y0) / (y - y0))));
+          cur.pts.push(at(ea), ea - pa.rel, pr);
+          runs.push(cur);
+          cur = { o, pts: [at(eb), eb - o.rel, pr] };
+        } else cur = { o, pts: [] };
+      }
+      cur.pts.push(x, y - o.rel, pr);
+    }
+    if (cur) runs.push(cur);
+    if (runs.length < 2 && runs[0] && runs[0].o.pg.id === curPage) return false;
+    const mine = [], other = [];
+    for (const r of runs) {
+      if (r.pts.length < 6) continue;
+      const s2 = makeStroke({ id: newId(), page: r.o.pg.id, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(r.pts) });
+      (r.o.pg.id === curPage ? mine : other).push(s2);
+    }
+    if (!other.length) return false;
+    otherAdd(other);
+    commit({ add: mine, remove: [], other });
+    render();
+    return true;
+  }
+  // קווים שנשמרים בעמוד אחר (לא הפעיל): במאגר, ובזיכרון של העמוד אם הוא טעון
+  function otherAdd(list) {
+    persist(() => DB.put(list));
+    for (const s2 of list) {
+      const info = others.get(s2.page);
+      if (info && info.strokes) { info.strokes.push(s2); info.strokes.sort((a, b) => a.id - b.id); info.cache = null; }
+    }
+    if (curNb) { curNb.updated = Date.now(); saveRec('notebooks', curNb); }
+    requestRender();
+  }
+  function otherDel(list) {
+    persist(() => DB.del(list));
+    const ids = new Set(list.map((s) => s.id));
+    for (const s2 of list) {
+      const info = others.get(s2.page);
+      if (info && info.strokes) { info.strokes = info.strokes.filter((s) => !ids.has(s.id)); info.cache = null; }
+    }
+    requestRender();
   }
 
   // ===================== צורות (כלי צורות + החזקת העט בסוף צורה) =====================
@@ -1982,14 +2059,28 @@
       for (const r of outRuns) keep.push(mk(r));
     }
     // תמונה נבחרת שלמה (לא נחתכת) אם המרכז שלה בתוך הלאסו; במצב "קו שלם" גם אם פינה בפנים
+    // טקסט מוקלד: נבחר אם יש אות בתוך הלאסו; האותיות שבפנים נזכרות (צבע רק להן)
+    const part = new Map();
     for (const im of images) {
       const k = im.corners;
+      if (isTyped(im)) {
+        const ib = polyBox(k);
+        if (ib[2] < pb[0] || ib[0] > pb[2] || ib[3] < pb[1] || ib[1] > pb[3]) continue;
+        let r = null;
+        try { r = typedCharsIn(im, poly); } catch (err) { console.error(err); }
+        if (r && r.inside.size) {
+          items.push(im); whole.push(im);
+          if (r.inside.size < r.total) part.set(im, r.inside);
+          continue;
+        }
+        if (r && r.total) continue;
+      }
       if (inPoly(poly, im.cx, im.cy) || (settings.lassoMode === 'whole' &&
         (inPoly(poly, k[0], k[1]) || inPoly(poly, k[2], k[3]) || inPoly(poly, k[4], k[5]) || inPoly(poly, k[6], k[7])))) {
         items.push(im); whole.push(im);
       }
     }
-    return { poly, items, whole, remove, keep };
+    return { poly, items, whole, remove, keep, part };
   }
   // בחירה של פריטים שלמים; תמונה בודדת מקבלת מסגרת לפי הצורה שלה (גם מסובבת) וכפתורי חיתוך/סיבוב
   function makeSel(items, poly, crop) {
@@ -2047,7 +2138,7 @@
     }
     const S = computeSelection(P);
     if (!S.items.length) return;
-    sel = S.items.length === 1 && S.items[0].img ? makeSel(S.items) : S;
+    sel = S.items.length === 1 && S.items[0].img ? Object.assign(makeSel(S.items), { part: S.part }) : S;
     updateUI();
     drawSelOverlay();
   }
@@ -2383,16 +2474,24 @@
   async function restyleSelection(patch) {
     if (!sel || busy()) return;
     const S = sel;
-    // טקסט מוקלד: צבע חדש לכל הטקסט (מצויר מחדש באותו מקום)
+    // טקסט מוקלד: צבע חדש לכל הטקסט, או רק לאותיות שבתוך הלאסו (מצויר מחדש באותו מקום)
     const typed = patch.color ? S.items.filter((st) => isTyped(st)) : [];
+    const recolor = (im) => {
+      const ty = im.ink.typed, ins = S.part && S.part.get(im);
+      if (!ins) return Object.assign({}, ty, { color: patch.color, runs: [] });
+      const cols = runsToCols(ty.runs, im.ink.text.length);
+      for (const k of ins) cols[k] = patch.color === ty.color ? '' : patch.color;
+      return Object.assign({}, ty, { runs: colRuns(cols) });
+    };
     let repl = [];
-    try { repl = await Promise.all(typed.map((im) => relayTyped(im, im.ink.text, Object.assign({}, im.ink.typed, { color: patch.color, runs: [] })))); }
+    try { repl = await Promise.all(typed.map((im) => relayTyped(im, im.ink.text, recolor(im)))); }
     catch (err) { console.error(err); info('הצבע לא השתנה. נסה שוב.'); return; }
     if (sel !== S) return;
     const ink = S.items.filter((st) => !st.img), imgs = S.items.filter((st) => st.img && !typed.includes(st));
     const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
     const action = { add: S.keep.concat(changed, repl), remove: S.whole.filter((st) => !st.img).concat(S.remove, typed) };
     sel = makeSel(changed.concat(imgs, repl), S.poly);
+    if (S.part && S.part.size) { sel.part = new Map(); typed.forEach((im, i) => { if (S.part.has(im)) sel.part.set(repl[i], S.part.get(im)); }); }
     commit(action);
     render();
     updateUI();
@@ -2590,11 +2689,11 @@
 
   // ----- שאלה על המחברת: העמודים (כתמונות) + תמלולים וסיכומים, ותשובה בחלון -----
   async function pageJpeg(pg, sharp) { // sharp: עמוד אחד בלבד, ברזולוציה גבוהה יותר
-    const d = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg);
-    const k = sharp ? Math.min(1500 / PAGE_W, 3600 / H) : Math.min(900 / PAGE_W, 2200 / H);
-    await assetsReady(pg, d.images, PAGE_W * k);
+    const d = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg), PW = pg.id === curPage ? PAGE_W : pageW(pg);
+    const k = sharp ? Math.min(1500 / PW, 3600 / H) : Math.min(900 / PW, 2200 / H);
+    await assetsReady(pg, d.images, PW * k);
     const c = document.createElement('canvas');
-    c.width = Math.round(PAGE_W * k); c.height = Math.round(H * k);
+    c.width = Math.round(PW * k); c.height = Math.round(H * k);
     const g = c.getContext('2d');
     g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
     g.setTransform(k, 0, 0, k, 0, 0);
@@ -3013,7 +3112,8 @@
   });
   const isRtl = (s) => /[֐-׿]/.test(s) || !/[A-Za-z]/.test(s);
   // מצייר את הטקסט: עברית צמודה לימין של נקודת העיגון, אנגלית לשמאל; גלישת שורות עד קצה הדף
-  async function typedImage(text, ty) {
+  // פריסת השורות של טקסט מוקלד (אותה פריסה לציור ולמציאת מקום כל תו)
+  function typedLayout(text, ty) {
     const fs = ty.fs, gap = Math.ceil(fs * 1.4 / (GRID / 2)) * (GRID / 2), pad = Math.max(2, fs * 0.15);
     const first = text.split('\n').find((p) => p.trim()) || '', rtl = isRtl(first);
     const maxW = Math.max(150, rtl ? ty.ax - 10 : PAGE_W - ty.ax - 10);
@@ -3040,7 +3140,48 @@
     }
     while (out.length && !out[out.length - 1].t) out.pop();
     const cw = Math.min(PAGE_W, Math.max(fs, ...out.map((l) => m.measureText(l.t).width)) + pad * 2), chh = out.length * gap;
-    const K = Math.max(1, Math.min(4, Math.sqrt(14e6 / (cw * chh))));
+    return { fs, gap, pad, rtl, font, m, out, cw, chh };
+  }
+  // מרכז כל תו (אינדקס בטקסט → [x, y] בתוך התמונה, לפני הגדלה/סיבוב). נמדד במסמך, נכון גם בעברית+מספרים
+  function typedCharPos(im) {
+    if (im._cpos) return im._cpos;
+    const L = typedLayout(im.ink.text, im.ink.typed), res = new Map();
+    const meas = document.createElement('div');
+    meas.style.cssText = 'position:fixed;left:-100000px;top:0;white-space:pre;line-height:normal;visibility:hidden;font:' + L.font;
+    document.body.appendChild(meas);
+    try {
+      L.out.forEach((l, i) => {
+        if (!l.t) return;
+        meas.textContent = ''; meas.dir = l.rtl ? 'rtl' : 'ltr';
+        const sp = document.createElement('span'); sp.textContent = l.t; meas.appendChild(sp);
+        const node = sp.firstChild, wr = sp.getBoundingClientRect(), w = L.m.measureText(l.t).width;
+        const left = l.rtl ? L.cw - L.pad - w : L.pad, rg = document.createRange();
+        for (let k = 0; k < l.t.length; k++) {
+          if (!l.t[k].trim()) continue;
+          rg.setStart(node, k); rg.setEnd(node, k + 1);
+          const r = rg.getBoundingClientRect();
+          if (r.width) res.set(l.map[k], [left + r.left - wr.left + r.width / 2, i * L.gap + L.gap * 0.55]);
+        }
+      });
+    } finally { meas.remove(); }
+    im._cpos = res;
+    return res;
+  }
+  // אילו תווים של טקסט מוקלד בתוך הלאסו (מקום על הדף לפי המקום/הגודל/הזווית של התמונה)
+  function typedCharsIn(im, poly) {
+    const b = im.ink.box, sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const inside = new Set();
+    let total = 0;
+    for (const [k, [x, y]] of typedCharPos(im)) {
+      total++;
+      const lx = (x - b.iw / 2) * sx, ly = (y - b.ih / 2) * sy;
+      if (inPoly(poly, im.cx + lx * c - ly * s, im.cy + lx * s + ly * c)) inside.add(k);
+    }
+    return { inside, total };
+  }
+  async function typedImage(text, ty) {
+    const { fs, gap, pad, rtl, font, m, out, cw, chh } = typedLayout(text, ty);
+    const K =Math.max(1, Math.min(4, Math.sqrt(14e6 / (cw * chh))));
     const c = document.createElement('canvas');
     c.width = Math.ceil(cw * K); c.height = Math.ceil(chh * K);
     const g = c.getContext('2d');
@@ -3150,6 +3291,7 @@
 
   function touchDown(e) {
     const now = performance.now();
+    if (fingerPid !== null && !(Math.max(e.width || 0, e.height || 0) > PALM_SIZE)) fingerToTouch();
     const penBusy = live || eraseState || lassoLive || (selDrag && !selDrag.touch);
     const palm = penIsDown || penBusy || now - lastPenAt < PALM_MS ||
       Math.max(e.width || 0, e.height || 0) > PALM_SIZE;
@@ -3236,9 +3378,9 @@
     const i = curNb.pages.findIndex((p) => p.id === curPage), n = curNb.pages.length, pg = curPg();
     if (contOn()) { // גלילה רציפה: משיכה רק בסוף העמוד האחרון
       if (dir < 0 || i < n - 1 || viewOnly) return null;
-      return pg && pg.grow ? 'grow' : 'new';
+      return pg && (pg.grow || pg.inf) ? 'grow' : 'new';
     }
-    if (dir > 0) return pg && pg.grow && !viewOnly ? 'grow' : i < n - 1 ? 'next' : viewOnly ? null : 'new';
+    if (dir > 0) return pg && (pg.grow || pg.inf) && !viewOnly ? 'grow' : i < n - 1 ? 'next' : viewOnly ? null : 'new';
     return i > 0 ? 'prev' : null;
   }
   function drawPullHint(pull) {
@@ -3347,7 +3489,33 @@
   const RAW = 'onpointerrawupdate' in window;
 
   // צפייה בלבד: העט (והעכבר) גוללים כמו אצבע ולא כותבים
-  const asTouch = (e) => e.pointerType === 'touch' || viewOnly;
+  // ציור באצבע: אצבע ראשונה (כשאין מגע אחר) מתנהגת כמו עט; אצבע שנייה מבטלת אותה ועוברים לגלילה/זום
+  const FINGER_NAMES = { auto: 'אוטומטי', on: 'תמיד', off: 'כבוי' };
+  let fingerPid = null, fingerAt = null;
+  const fingerDraws = () => !viewOnly && (settings.finger === 'on' || (settings.finger === 'auto' && !settings.penSeen));
+  function asTouch(e) {
+    if (viewOnly) return true;
+    if (e.pointerType !== 'touch') return false;
+    if (fingerPid !== null && e.pointerId === fingerPid) { fingerAt.x = e.clientX; fingerAt.y = e.clientY; return false; }
+    if (e.type === 'pointerdown' && fingerPid === null && !touches.size && !gesture && !inertia && !busy() && !penIsDown &&
+      performance.now() - lastPenAt > PALM_MS && fingerDraws()) {
+      fingerPid = e.pointerId; fingerAt = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() };
+      return false;
+    }
+    return true;
+  }
+  // אצבע שנייה הגיעה: מה שהאצבע הראשונה התחילה מתבטל (קו לא נשמר), והיא נכנסת לגלילה/זום
+  function fingerToTouch() {
+    const id = fingerPid, F = fingerAt;
+    fingerPid = null; fingerAt = null;
+    clearTimeout(holdTimer);
+    if (live && live.pointerId === id) { live = null; if (ictx) inkC.style.visibility = 'hidden'; overlayDirty = true; clearOverlay(); render(); }
+    else if (lassoLive && lassoLive.pointerId === id) { lassoLive = null; overlayDirty = true; clearOverlay(); }
+    else if (laserLive && laserLive.pointerId === id) laserUp();
+    else onPenUp({ pointerId: id, pointerType: 'touch' }); // מחק/צורה/הזזה: נגמר כרגיל
+    touches.set(id, { x: F.x, y: F.y, sx: F.sx, sy: F.sy, ignored: false });
+    tap = { start: F.t, max: 1, moved: Math.hypot(F.x - F.sx, F.y - F.sy) > 12, invalid: false };
+  }
 
   function onDown(e) {
     if (e.target.closest && e.target.closest('#showBar')) return;
@@ -3355,7 +3523,10 @@
     if (asTouch(e)) { touchDown(e); return; }
     if (selDrag && selDrag.touch) cancelSelDrag(); // העט קודם לאצבע
     if (busy() || loading || !curPage) return;
-    if (e.pointerType === 'pen') { penIsDown = true; lastPenAt = performance.now(); }
+    if (e.pointerType === 'pen') {
+      penIsDown = true; lastPenAt = performance.now();
+      if (!settings.penSeen) { settings.penSeen = true; saveSettings(); updateUI(); } // יש עט: במצב אוטומטי האצבע חוזרת לגלילה
+    }
     closePops();
     cancelTouchGesture();
     // גלילה רציפה: העט נגע בעמוד אחר שעל המסך, והוא הופך לפעיל
@@ -3456,6 +3627,7 @@
     stage.addEventListener(ev, (e) => {
       if (touches.has(e.pointerId)) touchUp(e);
       else if (e.pointerType !== 'touch') onPenUp(e);
+      else if (e.pointerId === fingerPid) { fingerPid = null; fingerAt = null; onPenUp(e); }
     });
   }
   stage.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -4106,9 +4278,7 @@
   // ----- בחירת סוג דף עם תצוגה מקדימה -----
   const PAPER_NAMES = { blank: 'ריק', lines: 'שורות', grid: 'משבצות', eng: 'הנדסאי', cornell: 'קורנל' };
   function paperPreview(type) {
-    const savedH = PAGE_H;
-    PAGE_H = PAGE_H0;
-    try { return paperPreview0(type); } finally { PAGE_H = savedH; }
+    return withH(PAGE_H0, () => paperPreview0(type));
   }
   function paperPreview0(type) {
     const c = document.createElement('canvas'), w = 88, k = w / PAGE_W;
@@ -4157,14 +4327,14 @@
     const tok = ++loadToken;
     loading = true;
     others.clear();
-    curNb = nb; curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg);
+    curNb = nb; curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); PAGE_W = pageW(pg);
     settings.nb = nb.id; settings.page = pg.id; saveSettings();
     if (nb.last !== pg.id) { nb.last = pg.id; saveRec('notebooks', nb); }
     const h = historyFor(pg.id);
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     strokes = []; images = []; pageDirty = false;
-    view.oy = MARGIN; clampView();
+    view.s = clampScale(view.s); view.oy = MARGIN; clampView();
     invalidateCache(); render();
     updatePageUI();
     if (!pagesPanel.hidden) renderPagesPanel();
@@ -4216,12 +4386,20 @@
   // ----- תמונות מוקטנות -----
   const TH_W = 240, thumbUrls = new Map();
   // תמונה מוקטנת: החלק העליון של הדף (בגובה רגיל, או בגובה השקופית בעמוד PDF)
-  function thumbCanvas(pg, list, imgs) { return withH(baseH(pg), () => thumbCanvas0(pg, list, imgs)); }
-  function thumbCanvas0(pg, list, imgs) {
-    const k = TH_W / PAGE_W, c = document.createElement('canvas');
-    c.width = TH_W; c.height = Math.round(PAGE_H * k);
+  // דף אינסופי: כל הדף מוקטן לתוך מסגרת בגודל של דף רגיל
+  function thumbCanvas(pg, list, imgs) {
+    if (pageW(pg) > PAGE_W0) {
+      const w = pg.id === curPage ? PAGE_W : pageW(pg), h = pg.id === curPage ? PAGE_H : pageH(pg);
+      return withH(h, () => thumbCanvas0(pg, list, imgs, Math.min(TH_W / w, TH_W * PAGE_H0 / PAGE_W0 / h)), w);
+    }
+    return withH(baseH(pg), () => thumbCanvas0(pg, list, imgs));
+  }
+  function thumbCanvas0(pg, list, imgs, kInf) {
+    const k = kInf || TH_W / PAGE_W, c = document.createElement('canvas');
+    c.width = TH_W; c.height = Math.round(kInf ? TH_W * PAGE_H0 / PAGE_W0 : PAGE_H * k);
     const g = c.getContext('2d');
-    g.setTransform(k, 0, 0, k, 0, 0);
+    if (kInf) { g.fillStyle = '#e9e7e2'; g.fillRect(0, 0, c.width, c.height); }
+    g.setTransform(k, 0, 0, k, kInf ? (TH_W - PAGE_W * k) / 2 : 0, 0);
     const wasDark = inkDark;
     inkDark = false; // תמונה מוקטנת תמיד בהירה
     try {
@@ -5067,6 +5245,8 @@
       const np = { id: uid(), type: pg.type };
       if (pg.gs) np.gs = pg.gs;
       if (pg.grow) np.grow = true;
+      if (pg.inf) np.inf = true;
+      if (pg.w) np.w = pg.w;
       if (pg.h) np.h = pg.h;
       if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
       pages.push(np);
@@ -5321,6 +5501,8 @@
           np.bg = { file: b.file, n: b.n, h: b.h };
         }
         if (+p.h > baseH(np)) np.h = +p.h;
+        if (!np.bg && p.inf) np.inf = true;
+        if (!np.bg && fin(+p.w) && +p.w > PAGE_W0 && +p.w < 1e6) np.w = +p.w;
         ps.push(np);
         pages.push(p.id);
       }
@@ -5838,7 +6020,9 @@
   // ----- דף שגדל -----
   function maybeGrow(list) {
     const pg = curPg();
-    if (!pg || !pg.grow || !list.length) return;
+    if (!pg || !list.length) return;
+    if (pg.inf && !pg.bg) { growInf(pg, list); return; }
+    if (!pg.grow) return;
     let bottom = 0;
     for (const st of list) bottom = Math.max(bottom, st.bbox[3]);
     if (bottom < PAGE_H - 250) return;
@@ -5848,6 +6032,65 @@
     invalidateCache(); clampView(); requestRender();
   }
   const GROW_STEP = 700; // 28 משבצות: הדף תמיד נגמר בסוף משבצת
+  // ----- דף אינסופי: מתרחב לכל הכיוונים כשכותבים ליד קצה -----
+  // ימינה/למטה: הדף פשוט גדל. שמאלה/למעלה: כל התוכן זז (גם בהיסטוריית הביטול) והתצוגה זזה איתו, אז שום דבר לא קופץ במסך.
+  const INF_EDGE = 150, INF_STEP_W = 500; // 20 משבצות
+  function growInf(pg, list) {
+    let b0 = Infinity, b1 = Infinity, b2 = -Infinity, b3 = -Infinity;
+    for (const st of list) { const b = st.bbox; if (!b) continue; b0 = Math.min(b0, b[0]); b1 = Math.min(b1, b[1]); b2 = Math.max(b2, b[2]); b3 = Math.max(b3, b[3]); }
+    if (!(b2 > b0 - 1)) return;
+    let changed = false;
+    while (b2 >= PAGE_W - INF_EDGE) { PAGE_W += INF_STEP_W; changed = true; }
+    while (b3 >= PAGE_H - INF_EDGE) { PAGE_H += GROW_STEP; changed = true; }
+    let dx = 0, dy = 0;
+    while (b0 + dx < INF_EDGE) dx += INF_STEP_W;
+    while (b1 + dy < INF_EDGE) dy += GROW_STEP;
+    if (changed) {
+      pg.w = PAGE_W; pg.h = PAGE_H;
+      saveRec('notebooks', curNb);
+      invalidateCache(); clampView(); requestRender();
+    }
+    if (dx || dy) setTimeout(() => shiftInf(pg.id, dx, dy), 0); // אחרי שהפעולה הנוכחית נגמרה
+  }
+  function shiftInf(pid, dx, dy) {
+    if (curPage !== pid || loading) return;
+    if (busy() || penIsDown) { setTimeout(() => shiftInf(pid, dx, dy), 300); return; }
+    const pg = curPg();
+    clearSelection(); shapeEdit = null;
+    const memo = new Map();
+    const mv = (it) => {
+      let r = memo.get(it);
+      if (r) return r;
+      if (it.img) r = makeImg(Object.assign(imgRec(it), { cx: it.cx + dx, cy: it.cy + dy }));
+      else {
+        const p = Float32Array.from(it.pts);
+        for (let i = 0; i < p.length; i += 3) { p[i] += dx; p[i + 1] += dy; }
+        r = makeStroke({ id: it.id, page: it.page, type: it.type, color: it.color, size: it.size, t: it.t, pts: p,
+          shape: it.shape ? { k: it.shape.k, p: it.shape.p.map((v, i) => v + (i % 2 ? dy : dx)) } : undefined });
+      }
+      memo.set(it, r);
+      return r;
+    };
+    strokes = strokes.map(mv); images = images.map(mv);
+    for (const a of undoStack.concat(redoStack)) { a.add = a.add.map(mv); a.remove = a.remove.map(mv); }
+    PAGE_W += dx; PAGE_H += dy; pg.w = PAGE_W; pg.h = PAGE_H;
+    saveRec('notebooks', curNb);
+    const all = strokes.concat(images);
+    if (all.length) persist(() => DB.put(all));
+    pageDirty = true; saveUndoSoon();
+    view.ox -= dx * view.s; view.oy -= dy * view.s;
+    invalidateCache(); clampView(); render();
+  }
+  function toggleInf() {
+    const pg = curPg();
+    if (!pg) return;
+    if (pg.bg) { toast('בעמוד PDF אי אפשר דף אינסופי'); return; }
+    pg.inf = !pg.inf;
+    saveRec('notebooks', curNb);
+    if (pg.inf) maybeGrow(strokes.concat(images));
+    toast(pg.inf ? 'דף אינסופי: הדף יתרחב לכל כיוון כשכותבים ליד הקצה' : 'הדף לא יתרחב יותר');
+    updateUI();
+  }
   function growPage() {
     const pg = curPg();
     if (!pg) return;
@@ -5861,9 +6104,20 @@
   function shrinkPage() {
     const pg = curPg();
     if (!pg) return;
-    let bottom = 0;
-    for (const st of strokes.concat(images)) if (st.bbox) bottom = Math.max(bottom, st.bbox[3]);
+    let bottom = 0, right = 0;
+    for (const st of strokes.concat(images)) if (st.bbox) { bottom = Math.max(bottom, st.bbox[3]); right = Math.max(right, st.bbox[2]); }
     const base = baseH(pg), h = Math.max(base, Math.ceil((bottom + 4 * GRID) / GRID) * GRID);
+    // דף אינסופי: גם החלק הריק בצד ימין מוסר
+    const w = Math.max(PAGE_W0, Math.ceil((right + 4 * GRID) / GRID) * GRID);
+    if (pg.w > PAGE_W0 && w < PAGE_W) {
+      PAGE_W = w;
+      if (w > PAGE_W0) pg.w = w; else delete pg.w;
+      if (h < PAGE_H) { PAGE_H = h; if (h > base) pg.h = h; else delete pg.h; }
+      saveRec('notebooks', curNb);
+      view.s = clampScale(view.s); invalidateCache(); clampView(); render();
+      toast('הדף הוקטן');
+      return;
+    }
     if (h >= PAGE_H) { toast(PAGE_H <= base ? 'הדף כבר בגודל רגיל' : 'אין חלק ריק להסרה בסוף הדף'); return; }
     PAGE_H = h;
     if (h > base) pg.h = h; else delete pg.h;
@@ -6300,8 +6554,8 @@
       let i = 0;
       for (const pg of pages) {
         if (pages.length > 3) toast('מכין PDF… ' + (++i) + '/' + pages.length);
-        const data = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg);
-        let k = 595.28 / PAGE_W, emb = null, rot = 0; // רוחב A4
+        const data = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg), PW = pg.id === curPage ? PAGE_W : pageW(pg);
+        let k = Math.min(595.28 / PAGE_W0, 14000 / PW, 14000 / H), emb = null, rot = 0; // רוחב A4 (דף אינסופי: עד גבול הגודל של PDF)
         if (pg.bg) {
           const sp = await pdfSrcPage(P, srcDocs, pg.bg);
           if (sp) {
@@ -6313,8 +6567,8 @@
             } catch (e) { console.error(e); emb = null; }
           }
         }
-        const Hpt = H * k, page = doc.addPage([PAGE_W * k, Hpt]);
-        withH(H, () => drawPaper(pdfPaperCtx(P, page, k, Hpt), pg.type, false, 0.8, 0, 0, PAGE_W, H, gsOf(pg)));
+        const Hpt = H * k, page = doc.addPage([PW * k, Hpt]);
+        withH(H, () => drawPaper(pdfPaperCtx(P, page, k, Hpt), pg.type, false, 0.8, 0, 0, PAGE_W, H, gsOf(pg)), PW);
         if (emb) {
           const w0 = emb.width, h0 = emb.height, base = Hpt - (rot % 180 ? w0 : h0);
           const o = rot === 90 ? [0, base + w0, -90] : rot === 180 ? [w0, base + h0, 180] : rot === 270 ? [h0, base, 90] : [0, base, 0];
@@ -6350,6 +6604,8 @@
     paperGrid.querySelectorAll('[data-paper]').forEach((b) => b.classList.toggle('active', b.dataset.paper === curType));
     $('#darkBtn').classList.toggle('on', settings.dark);
     $('#growBtn').classList.toggle('on', !!(curPg() && curPg().grow));
+    $('#infBtn').classList.toggle('on', !!(curPg() && curPg().inf));
+    $('#fingerBtn').textContent = 'ציור באצבע: ' + FINGER_NAMES[settings.finger];
     $('#contBtn').classList.toggle('on', settings.continuous);
     $('#favBtn').classList.toggle('on', !!(curPg() && curPg().fav));
     $('#fullBtn').classList.toggle('on', !!document.fullscreenElement);
@@ -6395,6 +6651,13 @@
       others.clear(); clampView(); render();
       toast(settings.continuous ? 'גלילה רציפה: העמודים אחד אחרי השני' : 'עמוד אחד בכל פעם');
     } else if (cmd === 'fav') { const pg = curPg(); if (pg) { pg.fav = !pg.fav; saveRec('notebooks', curNb); toast(pg.fav ? 'העמוד נוסף למועדפים ★' : 'העמוד הוסר מהמועדפים'); } }
+    else if (cmd === 'inf') toggleInf();
+    else if (cmd === 'finger') {
+      settings.finger = { auto: 'on', on: 'off', off: 'auto' }[settings.finger];
+      saveSettings();
+      toast({ auto: 'אצבע מציירת רק אם העט עוד לא נגע במסך במכשיר הזה', on: 'אצבע אחת מציירת, שתיים גוללות ומזיזות', off: 'אצבע רק גוללת ומזיזה' }[settings.finger]);
+      updateUI();
+    }
     else if (cmd === 'grow') { const pg = curPg(); if (pg) { pg.grow = !pg.grow; saveRec('notebooks', curNb); toast(pg.grow ? 'הדף יתארך כשכותבים ליד הסוף' : 'הדף לא יתארך יותר'); } }
     else if (cmd === 'shrink') shrinkPage();
     else if (cmd === 'dark') { settings.dark = !settings.dark; saveSettings(); applyDark(); }
