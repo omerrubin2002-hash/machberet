@@ -334,6 +334,8 @@ body.dark .sp-head { background: #303136; }
 body.dark .sp-btns { border-color: #3a3b40; }
 .lrec-sum { flex: 0 0 auto; width: auto; height: 40px; padding: 0 12px; font: inherit; font-size: 14px; color: var(--accent); border: 1px solid var(--l-line); border-radius: 12px; }
 .lrec-sum:disabled { opacity: 0.45; }
+.lrec-sum.done { background: var(--accent-soft); border-color: transparent; }
+.lrec-info .lrec-st.done { color: #2e7d32; }
 .tr-retry { width: auto; height: 40px; padding: 0 14px; font: inherit; color: #1e4fd8; }
 .rec-row .rec-tr { width: auto; padding: 0 8px; font: inherit; font-size: 14px; color: #1e4fd8; flex: 0 0 auto; }
 .rec-row .rec-tr:disabled { opacity: 0.4; }
