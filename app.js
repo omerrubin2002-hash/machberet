@@ -729,11 +729,32 @@
       info.images = ims.map(makeImg);
       info.strokes = recs.map(makeStroke);
       requestRender();
+      scheduleWarm(300);
     }).catch((err) => { console.error(err); others.delete(id); });
   }
+  // העמודים השכנים נטענים מראש, והתמונה שלהם מוכנה ברגעים שקטים (לא באמצע גלילה, אז הגלילה לא נתקעת)
+  function preloadNeighbors() {
+    const i = curNb.pages.findIndex((p) => p.id === curPage);
+    for (const j of [i + 1, i - 1]) { const p = curNb.pages[j]; if (p && p.id !== curPage && !others.has(p.id)) loadOther(p.id); }
+  }
+  let warmTimer = 0;
+  function scheduleWarm(ms) { if (!warmTimer) warmTimer = setTimeout(warmOthers, ms); }
+  function warmOthers() {
+    warmTimer = 0;
+    if (!contOn()) return;
+    if (live || penIsDown || gesture || inertia) { scheduleWarm(300); return; }
+    const cur = curNb.pages.findIndex((p) => p.id === curPage);
+    const list = stackPages().filter((o) => o.pg.id !== curPage)
+      .sort((a, b) => Math.abs(curNb.pages.indexOf(a.pg) - cur) - Math.abs(curNb.pages.indexOf(b.pg) - cur));
+    for (const o of list) {
+      const info = others.get(o.pg.id);
+      if (info && info.strokes && !info.cache) { otherCache(o, info); scheduleWarm(80); return; } // אחד בכל פעם
+    }
+  }
+  const otherScale = (h) => Math.min(1, 4096 / h);
   function otherCache(o, info) {
     if (info.cache) return info.cache;
-    const cs = Math.min(1, 4096 / o.h), c = document.createElement('canvas');
+    const cs = otherScale(o.h), c = document.createElement('canvas');
     c.width = Math.ceil(PAGE_W * cs); c.height = Math.ceil(o.h * cs);
     const g = c.getContext('2d');
     g.setTransform(cs, 0, 0, cs, 0, 0);
@@ -750,6 +771,7 @@
   }
   function drawOthers(ctx, s, fast) {
     if (!contOn()) return;
+    preloadNeighbors();
     const vy0 = -view.oy / s, vy1 = (H - view.oy) / s;
     const vx0 = Math.max(0, -view.ox / s), vx1 = Math.min(PAGE_W, (W - view.ox) / s);
     for (const o of stackPages()) {
@@ -761,7 +783,9 @@
       ctx.globalAlpha = 1;
       ctx.fillStyle = 'rgba(0,0,0,0.10)';
       ctx.fillRect(2 / s, 3 / s, PAGE_W, o.h);
-      if (fast && info.strokes) { ctx.imageSmoothingEnabled = true; ctx.drawImage(otherCache(o, info), 0, 0, PAGE_W, o.h); continue; }
+      // בתנועה: מהתמונה המוכנה. אם עוד אין, מציירים רק את החלק שעל המסך (ולא בונים תמונה של כל העמוד באמצע הגלילה)
+      if (fast && info.strokes && info.cache) { ctx.imageSmoothingEnabled = true; ctx.drawImage(info.cache, 0, 0, PAGE_W, o.h); continue; }
+      if (info.strokes && !info.cache) scheduleWarm(400);
       const ly0 = Math.max(0, vy0 - o.rel), ly1 = Math.min(o.h, vy1 - o.rel);
       withH(o.h, () => {
         drawPaper(ctx, o.pg.type, settings.dark, 1 / s, vx0, ly0, vx1, ly1);
@@ -789,7 +813,17 @@
     if (!info || !info.strokes || !o) return false;
     clearSelection();
     saveCurThumb();
-    others.set(curPage, { strokes, images, cache: null });
+    // העמוד שעוזבים: מקבל תמונה מוקטנת מהתמונה השמורה (העתקה מהירה, במקום לצייר את כל העמוד מחדש)
+    let keep = null;
+    if (cacheValid && cache) {
+      const cs = otherScale(PAGE_H);
+      keep = document.createElement('canvas');
+      keep.width = Math.ceil(PAGE_W * cs); keep.height = Math.ceil(PAGE_H * cs);
+      const kg = keep.getContext('2d');
+      kg.imageSmoothingEnabled = true;
+      kg.drawImage(cache, 0, 0, keep.width, keep.height);
+    }
+    others.set(curPage, { strokes, images, cache: keep });
     others.delete(id);
     const pg = o.pg;
     curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); strokes = info.strokes; images = info.images; pageDirty = false;
@@ -800,7 +834,10 @@
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     view.oy += o.rel * view.s;
-    invalidateCache(); pruneOthers(); updatePageUI();
+    invalidateCache();
+    // בינתיים התמונה המוכנה של העמוד החדש משמשת לתנועה; תמונה חדה נבנית ברגע שקט
+    if (info.cache) { cache = info.cache; cacheScale = info.cache.width / PAGE_W; cacheValid = true; cacheLow = true; scheduleCache(); }
+    pruneOthers(); updatePageUI();
     if (!pagesPanel.hidden) renderPagesPanel();
     render();
     return true;
@@ -849,9 +886,10 @@
   }
 
   // תמונה של הדף כולו, להזזה וזום חלקים (מציירים ממנה בזמן תנועה, ובסוף ציור חד)
-  let cache = null, cacheValid = false, cacheScale = 1, cacheTimer = 0, fromCache = false, fastRaf = 0;
+  let cache = null, cacheValid = false, cacheScale = 1, cacheTimer = 0, fromCache = false, fastRaf = 0, cacheLow = false;
   function buildCache() {
     const cs = Math.min(4096 / PAGE_H, Math.max(1, fitScale() * dpr * 1.25));
+    if (cacheLow) { cache = null; cacheLow = false; } // התמונה הזמנית שייכת עכשיו לעמוד אחר: לא מציירים עליה
     if (!cache) cache = document.createElement('canvas');
     const w = Math.ceil(PAGE_W * cs), h = Math.ceil(PAGE_H * cs);
     if (cache.width !== w || cache.height !== h) { cache.width = w; cache.height = h; }
@@ -874,7 +912,7 @@
   function scheduleCache() {
     clearTimeout(cacheTimer);
     cacheTimer = setTimeout(() => {
-      if (cacheValid) return;
+      if (cacheValid && !cacheLow) return;
       if (live || eraseState || lassoLive || selDrag || gesture || inertia) { scheduleCache(); return; }
       buildCache();
     }, 700);
