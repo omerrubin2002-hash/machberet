@@ -88,7 +88,7 @@
       lassoMode: s.lassoMode === 'whole' ? 'whole' : 'cut',
       tool: ['pen', 'hl', 'eraser', 'lasso', 'shape', 'laser'].includes(s.tool) ? s.tool : 'pen',
       shape: {
-        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri'].includes(s.shape.kind) ? s.shape.kind : 'line',
+        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri', 'etri', 'r45', 'r30'].includes(s.shape.kind) ? s.shape.kind : 'line',
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
@@ -1358,6 +1358,20 @@
     if (k === 'line' || k === 'arrow') { [x, y] = snapEnd(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
     if (k === 'rect' || k === 'ellipse') { [x, y] = snapBox(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
     if (k === 'rtri') return { k: 'tri', p: [x0, y0, x0, y, x, y] }; // ישר זווית: הזווית הישרה מתחת לנקודת ההתחלה
+    const w = x - x0, h = y - y0, sx = Math.sign(w) || 1, sy = Math.sign(h) || 1;
+    if (k === 'etri') { // שווה צלעות: הרוחב קובע, הגובה בהתאם
+      const s = Math.abs(w), hh = s * Math.sqrt(3) / 2 * sy;
+      return { k: 'tri', p: [x0 + w / 2, y0, x0 + w, y0 + hh, x0, y0 + hh] };
+    }
+    if (k === 'r45') { // ישר זווית שווה שוקיים (45°-45°-90°)
+      const d = Math.max(Math.abs(w), Math.abs(h));
+      return { k: 'tri', p: [x0, y0, x0, y0 + sy * d, x0 + sx * d, y0 + sy * d] };
+    }
+    if (k === 'r30') { // 30°-60°-90°: ניצבים ביחס 1 : √3
+      let a = Math.abs(w), b = Math.abs(h);
+      if (a >= b) b = a / Math.sqrt(3); else a = b / Math.sqrt(3);
+      return { k: 'tri', p: [x0, y0, x0, y0 + sy * b, x0 + sx * a, y0 + sy * b] };
+    }
     return { k: 'tri', p: [(x0 + x) / 2, y0, x, y, x0, y] };
   }
   // משולש: זווית קרובה ל-90° בקודקוד J נעשית ישרה בדיוק (מזיזים את הקודקוד m)
@@ -1518,7 +1532,7 @@
   function moveShape(x, y) {
     const S = shapeLive, sh = buildShape(S.kind, S.x0, S.y0, x, y);
     S.st = shapeStroke(sh, S.base);
-    const end = shapeHandles(sh), h = end[S.kind === 'tri' ? 1 : S.kind === 'rect' || S.kind === 'ellipse' || S.kind === 'rtri' ? 2 : 1];
+    const end = shapeHandles(sh), h = end[S.kind === 'line' || S.kind === 'arrow' || S.kind === 'tri' ? 1 : 2];
     drawShapePreview(S.st, shapeLabel(sh), h[0], h[1], false);
   }
   function endShape() {
@@ -3495,6 +3509,36 @@
     saveSettings(); updateUI();
     pops.shape.hidden = true;
   }));
+  // משולש בגודל מדויק (במשבצות): נוצר באמצע המסך, עם ידיות
+  const TRI_KINDS = [['tri', 'שווה שוקיים'], ['etri', 'שווה צלעות'], ['rtri', 'ישר זווית'], ['r45', '45°'], ['r30', '30°-60°']];
+  $('#triExact').addEventListener('click', async () => {
+    pops.shape.hidden = true;
+    if (!curPage || viewOnly) return;
+    const k0 = TRI_KINDS.some(([k]) => k === settings.shape.kind) ? settings.shape.kind : 'etri';
+    const r = await dialog({
+      title: 'משולש בגודל מדויק (במשבצות)\nשווה צלעות: צלע · 45°: ניצב · 30°-60°: הניצב הקצר\nשווה שוקיים: בסיס, גובה · ישר זווית: ניצב, ניצב (למשל 3, 4)',
+      input: '', placeholder: 'למשל 4  או  3, 4', ok: 'יצירה', seg: TRI_KINDS, segVal: k0,
+    });
+    if (!r || !r.text) return;
+    const n = (r.text.match(/\d+(?:[.,]\d+)?/g) || []).map((v) => parseFloat(v.replace(',', '.'))).filter((v) => v > 0 && v <= 60);
+    if (!n.length) { info('צריך לכתוב מספר (במשבצות), למשל 4 או 3, 4.'); return; }
+    const kind = r.seg || k0, G = gsOf(curPg()), a = n[0] * G, b = (n[1] || n[0]) * G;
+    const [bw, bh] = kind === 'etri' ? [a, a * Math.sqrt(3) / 2] : kind === 'r45' ? [a, a] : kind === 'r30' ? [a * Math.sqrt(3), a] : [a, b];
+    const cx = Math.max(bw / 2, Math.min(PAGE_W - bw / 2, (W / 2 - view.ox) / view.s));
+    const cy = Math.max(bh / 2, Math.min(PAGE_H - bh / 2, (H / 2 - view.oy) / view.s));
+    settings.shape.kind = kind; saveSettings();
+    if (settings.tool !== 'shape') setTool('shape');
+    const snap = settings.shape.snap; settings.shape.snap = false; // המידות כמו שנכתבו, בלי הצמדה
+    const sh = buildShape(kind, cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2);
+    settings.shape.snap = snap;
+    const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
+    const st = shapeStroke(sh, { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx], t: Date.now() });
+    clearSelection();
+    commit({ add: [st], remove: [] });
+    shapeEdit = { st };
+    render(); updateUI();
+    toast(shapeLabel(sh));
+  });
   $('#shapeSnap').addEventListener('change', (e) => { settings.shape.snap = e.target.checked; saveSettings(); });
   $('#holdShape').addEventListener('change', (e) => { settings.holdShape = e.target.checked; saveSettings(); });
 
@@ -4015,28 +4059,6 @@
     saveRec('notebooks', curNb);
     if (!loading) pageDirty = true;
     invalidateCache(); render();
-  }
-  // "..." ← "גודל משבצת": במ"מ (הדף = רוחב A4, 210 מ"מ = 1000 יחידות). חל על העמוד הזה (ועמודים חדשים אחריו)
-  const MM = PAGE_W / 210;
-  async function gridSizeMenu() {
-    const pg = curPg();
-    if (!pg) return;
-    const cur = Math.round(gsOf(pg) / MM * 100) / 100;
-    const r = await dialog({
-      title: 'גודל משבצת (במ"מ, כמו בדף A4)\nרגיל = 5.25. חל על העמוד הזה ועל עמודים חדשים אחריו.' + (pg.type !== 'grid' ? '\n(רואים את זה בדף משבצות)' : ''),
-      input: String(cur), placeholder: 'למשל 5', ok: 'שמירה',
-      seg: [['4', '4'], ['5', '5'], ['5.25', 'רגיל'], ['7', '7'], ['10', '10']], segVal: '',
-    });
-    if (!r) return;
-    let mm = parseFloat(String(r.seg && r.text.trim() === String(cur) ? r.seg : r.text).replace(',', '.'));
-    if (!(mm > 0)) return;
-    const gs = Math.round(Math.max(8, Math.min(120, mm * MM)) * 100) / 100;
-    if (Math.abs(gs - GRID) < 0.01) delete pg.gs; else pg.gs = gs;
-    saveRec('notebooks', curNb);
-    if (!loading) pageDirty = true;
-    for (const o of others.values()) o.cache = null;
-    invalidateCache(); render();
-    toast('משבצת: ' + Math.round(gs / MM * 100) / 100 + ' מ"מ');
   }
   function applyDark() {
     inkDark = settings.dark;
@@ -6064,7 +6086,6 @@
     else if (cmd === 'sums') sumListMenu();
     else if (cmd === 'ask') askNotebook();
     else if (cmd === 'aihist') aiHistMenu();
-    else if (cmd === 'gridsize') gridSizeMenu();
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
@@ -7029,6 +7050,10 @@
       const [fs, nbs] = await Promise.all([DB.all('folders'), DB.all('notebooks')]);
       for (const f of fs) lib.folders.set(f.id, f);
       for (const n of nbs) if (n && Array.isArray(n.pages) && n.pages.length) lib.notebooks.set(n.id, n);
+      // 7.16 נתן לשנות גודל משבצת לעמוד (אי-הבנה, הוסר ב-7.17): מחזירים עמודים ששונו לגודל הרגיל
+      for (const n of lib.notebooks.values()) {
+        if (n.pages.some((p) => p.gs)) { n.pages.forEach((p) => { delete p.gs; }); await persist(() => DB.putRec('notebooks', n)); }
+      }
       if (!lib.notebooks.size) {
         // פעם ראשונה אחרי העדכון: הדף הקיים (p1) הופך לעמוד הראשון של מחברת
         const now = Date.now();
