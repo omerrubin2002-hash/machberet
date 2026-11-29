@@ -190,6 +190,8 @@ svg.flip { transform: scaleX(-1); }
 }
 .pop[hidden], .group[hidden], .try-hint[hidden] { display: none; }
 #penMenu, #hlMenu { width: 300px; }
+#penMenu, #shapeMenu { width: 360px; }
+#shapeMenu .seg button { font-size: 14px; }
 #sizes button { width: 32px; }
 .swatch { touch-action: none; }
 .swatch.lifted span { transform: scale(1.3); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35); }
