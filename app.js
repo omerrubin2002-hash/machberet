@@ -1978,12 +1978,12 @@
   const aiModel = () => settings.ai.model.trim() || GEMINI_MODEL;
   function aiErr(code, msg) { const e = new Error(msg || code); e.ai = code; return e; }
   // req = גוף בקשת generateContent. מחזיר את הטקסט של התשובה
-  async function gemini(req) {
+  async function gemini(req, ms) {
     const s = scriptCfg();
     if (!s) throw aiErr('noscript');
     if (!navigator.onLine) throw aiErr('offline');
     let r;
-    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 150000);
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms || 150000);
     try {
       r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model: aiModel(), req }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
     } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
@@ -2003,7 +2003,8 @@
       noscript: 'צריך קודם חיבור קבוע (הגדרות ← Google Drive ← הדבקת קוד).',
       offline: 'אין אינטרנט כרגע. Gemini עובד רק עם אינטרנט.',
       net: 'לא הצלחתי לדבר עם Google.',
-      slow: 'Gemini לא ענה אחרי יותר משתי דקות. אפשר לנסות שוב, או מודל אחר (הגדרות ← Gemini).',
+      slow: 'Gemini לא ענה בזמן. אפשר לנסות שוב, או מודל אחר (הגדרות ← Gemini).',
+      big: 'החלק הזה של ההקלטה גדול מדי לשליחה ל-Gemini.',
       script: 'הסקריפט ב-Google לא מאושר או שהקוד שגוי.',
       oldscript: 'הסקריפט ב-Google עוד לא עודכן ל-Gemini.',
       nokey: 'המפתח של Gemini עוד לא נשמר בסקריפט.',
@@ -2036,10 +2037,13 @@
       for (const st of strokes) drawInk(g, st);
     } finally { inkDark = wasDark; }
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.9));
+    return blobB64(blob);
+  }
+  async function blobB64(blob) {
     const bin = new Uint8Array(await blob.arrayBuffer());
-    let s = '';
-    for (let i = 0; i < bin.length; i += 0x8000) s += String.fromCharCode.apply(null, bin.subarray(i, i + 0x8000));
-    return btoa(s);
+    const out = [];
+    for (let i = 0; i < bin.length; i += 0x8000) out.push(String.fromCharCode.apply(null, bin.subarray(i, i + 0x8000)));
+    return btoa(out.join(''));
   }
   const EXPLAIN_PROMPT = 'זו תמונה מתוך מחברת של סטודנט: כתב יד שלו ו/או שקופית מהרצאה. ' +
     'הסבר בעברית, בצורה ברורה וקצרה, מה מופיע כאן ומה המשמעות שלו. ' +
@@ -2081,7 +2085,7 @@
     return html;
   }
   // text: התשובה; null בלי שגיאה = "חושב…"; err + retry = הודעה עם "נסה שוב"
-  function aiShow(title, text, err, retry) {
+  function aiShow(title, text, err, retry, retryLabel) {
     $('#aiTitle').textContent = title;
     aiText = text || '';
     if (text) aiBody.innerHTML = aiMd(text);
@@ -2090,6 +2094,7 @@
     $('#aiCopy').hidden = !text;
     const again = $('#aiRetry');
     again.hidden = !retry;
+    again.textContent = retryLabel || 'נסה שוב';
     again.onclick = retry ? () => retry() : null;
     aiDlg.hidden = false;
   }
@@ -4046,6 +4051,7 @@
       const blob = await recBlob(m.id);
       if (!blob) continue;
       const nm = Object.assign({}, m, { id: 'rec:' + uid() });
+      delete nm.trq; // התמלול עצמו (אם יש) מועתק; תור לא
       await persist(() => DB.putFile({ id: nm.id, blob }));
       recs.push(nm);
     }
@@ -4298,6 +4304,16 @@
             const o = { id: m.id, start: m.start, dur: Math.max(0, m.dur), mime: str(m.mime, 'audio/webm') };
             if (typeof m.grp === 'string' && m.grp) o.grp = m.grp; // הקלטה ארוכה: החלקים שלה
             if (Number.isInteger(m.part) && m.part > 0) o.part = m.part;
+            if (m.tr && Array.isArray(m.tr.segs)) { // תמלול
+              const segs = m.tr.segs.filter((s) => Array.isArray(s) && fin(s[0]) && typeof s[1] === 'string').map((s) => [s[0], s[1]]);
+              if (segs.length) o.tr = { segs, model: str(m.tr.model, ''), at: +m.tr.at || 0 };
+            }
+            if (m.sum && typeof m.sum === 'object') { // סיכומים
+              const sm = {};
+              if (typeof m.sum.a === 'string' && m.sum.a) sm.a = m.sum.a;
+              if (typeof m.sum.b === 'string' && m.sum.b) sm.b = m.sum.b;
+              if (sm.a || sm.b) o.sum = sm;
+            }
             return o;
           });
         if (rs.length) r.recs = rs;
@@ -4354,7 +4370,10 @@
       const pages = nb.pages.concat(old ? old.pages.filter((p) => !nb.pages.some((q) => q.id === p.id)) : []);
       const o = Object.assign({}, old || {}, nb, { pages, parent: nb.parent && known.has(nb.parent) ? nb.parent : '' });
       // הקלטות: מה שבגיבוי + מה שהוקלט כאן ולא נמצא בגיבוי
-      const recs = (nb.recs || []).concat(old && old.recs ? old.recs.filter((m) => !(nb.recs || []).some((q) => q.id === m.id)) : []);
+      const oldRecs = old && old.recs || [];
+      // תמלול/סיכום שנעשה כאן ולא נמצא בגיבוי: נשאר
+      for (const m of nb.recs || []) { const q = oldRecs.find((x) => x.id === m.id); if (q) { if (!m.tr && q.tr) m.tr = q.tr; if (!m.sum && q.sum) m.sum = q.sum; if (q.trq && !m.tr) m.trq = 1; } }
+      const recs = (nb.recs || []).concat(oldRecs.filter((m) => !(nb.recs || []).some((q) => q.id === m.id)));
       if (recs.length) o.recs = recs; else delete o.recs;
       return o;
     });
@@ -5662,7 +5681,12 @@
       db.setAttribute('aria-label', 'מחיקת ההקלטה');
       db.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.del + '"/></svg>';
       db.addEventListener('click', () => deleteRecs(nb, [m]));
-      row.append(cb, pb, db);
+      const tb = document.createElement('button');
+      tb.className = 'rec-tr';
+      tb.textContent = m.tr ? 'תמלול ✓' : 'תמלול';
+      tb.disabled = live;
+      tb.addEventListener('click', () => transcribeOpen(nb, m));
+      row.append(cb, pb, tb, db);
       recListEl.appendChild(row);
     });
     const n = recChecked.size, selectable = list.filter((m) => !(recorder && recorder.meta.id === m.id));
@@ -5704,8 +5728,225 @@
     for (const id of ids) recChecked.delete(id);
     if (play) updatePlayerUI();
     renderRecList();
+    if (trView && trView.nb === nb) renderTr();
     toast(metas.length === 1 ? 'ההקלטה נמחקה' : metas.length + ' הקלטות נמחקו');
   }
+
+  // ===================== תמלול (Gemini) =====================
+  // כל חלק של 15 דקות מתומלל בנפרד, בתור (כמו הגיבוי ל-Drive): חלק שנכשל מנסים שוב אחר כך.
+  // meta.tr = { segs: [[שנייה מתחילת החלק, טקסט], …], model, at }. meta.trq = מחכה לתמלול (נשמר, ממשיך אחרי פתיחה מחדש).
+  // סיכומים נשמרים בחלק הראשון של ההקלטה: meta.sum = { a: רק מהתמלול, b: מורחב }.
+  const TR_PROMPT = 'זו הקלטה מהרצאה או משיעור (בעיקר בעברית, לפעמים מונחים באנגלית). ' +
+    'תמלל אותה מילה במילה, בשפה שבה דיברו, בלי לתרגם, בלי לסכם ובלי להוסיף הערות. ' +
+    'חלק לקטעים קצרים (משפט עד כמה משפטים, בערך כל 10 עד 40 שניות). לכל קטע: time = זמן ההתחלה מתחילת הקובץ בפורמט MM:SS, ' +
+    'ו-text = מה שנאמר. מילה שלא ברורה: [לא ברור]. שקט ארוך או רעש: לדלג. נוסחאות: בטקסט רגיל (², √, ×), בלי LaTeX.';
+  const TR_SCHEMA = { type: 'ARRAY', items: { type: 'OBJECT', properties: { time: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['time', 'text'] } };
+  const SUM_A = 'זה תמלול של הרצאה (עם זמנים). כתוב סיכום מסודר בעברית, רק על בסיס מה שנאמר בתמלול. ' +
+    'אל תוסיף מידע, הסברים או דוגמאות שלא מופיעים בו. אם משהו בתמלול לא ברור, כתוב שהוא לא ברור. ' +
+    'מבנה: כותרות קצרות לפי נושאים (לפי סדר ההרצאה, עם הזמן שבו הנושא מתחיל, למשל "(12:30)"), ומתחת לכל אחת נקודות. בסוף: "נקודות חשובות" (3-6). בלי LaTeX.';
+  const SUM_B = 'זה תמלול של הרצאה (עם זמנים). כתוב סיכום מורחב בעברית שעוזר ללמוד את החומר: ' +
+    'סכם את מה שנאמר לפי נושאים (כותרות קצרות עם הזמן שבו הנושא מתחיל), ובנוסף מותר לך להוסיף ידע משלך: ' +
+    'הסברים למושגים, דוגמאות, הקשר, ותיקון אם נראה שנאמר משהו לא נכון. ' +
+    'חובה: כל משפט או נקודה שאינם מהתמלול מתחילים ב-"➕ תוספת:" כדי שיהיה ברור מה נאמר בהרצאה ומה הוספת. ' +
+    'בסוף: "נקודות חשובות" (3-6). בלי LaTeX: נוסחאות בטקסט רגיל עם ², √, ×, ÷.';
+  const trState = new Map(); // id → { s: 'run' | 'wait' | 'err', err, n: ניסיונות }
+  let trBusy = false, trTimer = 0;
+  const isLive = (m) => !!(recorder && recorder.meta.id === m.id);
+  const fmtMs = (sec) => { const s = Math.max(0, Math.floor(sec)), h = Math.floor(s / 3600), mm = String(Math.floor(s / 60) % 60).padStart(h ? 2 : 1, '0'); return (h ? h + ':' : '') + mm + ':' + String(s % 60).padStart(2, '0'); };
+  function parseTime(t) {
+    const p = String(t || '').trim().replace(/[[\]()]/g, '').split(':').map(Number);
+    if (!p.length || p.some((x) => !isFinite(x))) return 0;
+    return p.reduce((a, x) => a * 60 + x, 0);
+  }
+  function trSegs(raw, dur) {
+    let arr = null;
+    try { arr = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (e) { arr = null; }
+    if (!Array.isArray(arr)) { // לא JSON: שורות בצורה [12:30] טקסט
+      arr = raw.split('\n').map((ln) => { const m = ln.match(/^\s*\[?\(?(\d{1,2}(?::\d{2}){1,2})\)?\]?\s*[-–:]?\s*(.+)$/); return m ? { time: m[1], text: m[2] } : (ln.trim() ? { time: '', text: ln.trim() } : null); }).filter(Boolean);
+    }
+    let last = 0;
+    const segs = [];
+    for (const o of arr) {
+      if (!o || typeof o.text !== 'string' || !o.text.trim()) continue;
+      let s = o.time ? parseTime(o.time) : last;
+      if (dur && s > dur + 5) s = last; // זמן לא הגיוני: אחרי הקטע הקודם
+      s = Math.max(last, s);
+      last = s;
+      segs.push([s, o.text.trim().slice(0, 4000)]);
+    }
+    return segs;
+  }
+  function trFind() { // החלק הבא בתור
+    for (const nb of lib.notebooks.values()) {
+      if (nb.trashed) continue;
+      for (const m of nb.recs || []) {
+        const st = trState.get(m.id);
+        if (m.trq && !m.tr && !isLive(m) && !(st && (st.s === 'err' || st.s === 'run'))) return { nb, m };
+      }
+    }
+    return null;
+  }
+  function trSchedule(ms) { clearTimeout(trTimer); trTimer = setTimeout(trPump, ms); }
+  async function trPump() {
+    if (trBusy) return;
+    const job = trFind();
+    if (!job) return;
+    if (!navigator.onLine) return; // ממשיך באירוע online
+    const { nb, m } = job;
+    trBusy = true;
+    const st = trState.get(m.id) || { n: 0 };
+    st.s = 'run'; st.err = ''; trState.set(m.id, st);
+    trRefresh(nb);
+    const t0 = Date.now();
+    let ok = false;
+    try {
+      const blob = await recBlob(m.id);
+      if (!blob) throw aiErr('gone');
+      if (blob.size > 14e6) throw aiErr('big');
+      const mime = (m.mime || 'audio/webm').split(';')[0].replace('audio/mp4', 'audio/m4a');
+      const data = await blobB64(blob);
+      const text = await gemini({
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: TR_PROMPT }] }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: TR_SCHEMA },
+      }, 345000);
+      const segs = trSegs(text, m.dur / 1000);
+      if (!segs.length) throw aiErr('empty');
+      m.tr = { segs, model: aiModel(), at: Date.now() };
+      delete m.trq;
+      nb.updated = Date.now();
+      saveRec('notebooks', nb);
+      trState.delete(m.id);
+      ok = true;
+    } catch (e) {
+      console.error(e);
+      if (e && e.ai === 'gone') { delete m.trq; trState.delete(m.id); saveRec('notebooks', nb); }
+      else {
+        if (e && e.ai === 'script' && Date.now() - t0 > 200000) e.ai = 'slow'; // הסקריפט נעצר אחרי 6 דקות
+        st.n++;
+        const retry = ['net', 'slow', 'quota', 'gemini', 'empty', 'offline'].includes(e && e.ai) && st.n < 6;
+        st.err = aiErrText(e);
+        st.s = 'err';
+        st.auto = retry;
+        if (retry) setTimeout(() => { if (trState.get(m.id) === st && st.s === 'err') { st.s = ''; trSchedule(50); } }, Math.min(15 * 60e3, 30e3 * 2 ** (st.n - 1)));
+      }
+    } finally { trBusy = false; }
+    trRefresh(nb);
+    if (ok && !trFind() && !(trView && trView.nb === nb)) toast('התמלול הושלם ✓ (הקלטות במחברת ← תמלול)');
+    trSchedule(ok ? 300 : 1500);
+  }
+  window.addEventListener('online', () => trSchedule(1000));
+  function trRefresh(nb) {
+    if (trView && trView.nb === nb) renderTr();
+    if (recDlgNb === nb && !recDlg.hidden) renderRecList();
+  }
+
+  // ----- חלון התמלול (#trDlg) -----
+  const trDlg = $('#trDlg'), trBody = $('#trBody');
+  let trView = null; // { nb, grp: [metas] }
+  const grpOf = (nb, m) => recGroups(nb).find((g) => g.includes(m)) || [m];
+  async function transcribeOpen(nb, m) {
+    const g = grpOf(nb, m);
+    if (g.some(isLive)) { toast('ההקלטה עדיין פעילה. עצור אותה כדי לתמלל.'); return; }
+    const need = g.filter((x) => !x.tr);
+    if (need.length && !need.some((x) => x.trq)) {
+      if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
+      const dur = g.reduce((a, x) => a + x.dur, 0) / 1000;
+      if (!await dialog({ title: 'לתמלל את ' + recName(nb, g[0]).replace(/ · חלק.*$/, '') + ' (' + fmtTime(dur) + ')?\nההקלטה נשלחת ל-Gemini (צריך אינטרנט). כל 15 דקות לוקחות בערך דקה-שתיים, ואפשר להמשיך לכתוב בינתיים.', ok: 'תמלול' })) return;
+      for (const x of need) { x.trq = 1; trState.delete(x.id); }
+      nb.updated = Date.now();
+      saveRec('notebooks', nb);
+      trSchedule(50);
+    }
+    closeRecList();
+    trView = { nb, grp: g };
+    renderTr();
+    trDlg.hidden = false;
+  }
+  function trText(g) { // כל התמלול כטקסט, עם זמן מתחילת ההקלטה
+    const t0 = g[0].start, lines = [];
+    for (const m of g) if (m.tr) for (const [s, t] of m.tr.segs) lines.push('[' + fmtMs((m.start - t0) / 1000 + s) + '] ' + t);
+    return lines.join('\n');
+  }
+  function renderTr() {
+    if (!trView) return;
+    const { nb } = trView;
+    // הקבוצה מחדש (אולי נמחקו חלקים)
+    const g = trView.grp.filter((m) => (nb.recs || []).includes(m));
+    if (!g.length) { closeTr(); return; }
+    trView.grp = g;
+    $('#trTitle').textContent = 'תמלול · ' + recName(nb, g[0]).replace(/ · חלק.*$/, '');
+    trBody.textContent = '';
+    const t0 = g[0].start;
+    g.forEach((m, i) => {
+      if (g.length > 1) { const h = document.createElement('h4'); h.textContent = 'חלק ' + (i + 1) + '/' + g.length; trBody.appendChild(h); }
+      const off = (m.start - t0) / 1000;
+      if (m.tr) {
+        for (const [s, t] of m.tr.segs) {
+          const row = document.createElement('div');
+          row.className = 'tr-seg';
+          const b = document.createElement('button');
+          b.className = 'tr-time';
+          b.textContent = fmtMs(off + s);
+          b.title = 'ניגון מכאן';
+          b.addEventListener('click', () => { closeTr(); openPlayer(nb, m, Math.max(0, s - 1), true); });
+          const p = document.createElement('span');
+          p.textContent = t;
+          row.append(b, p);
+          trBody.appendChild(row);
+        }
+        return;
+      }
+      const st = trState.get(m.id), p = document.createElement('p');
+      if (st && st.s === 'run') { p.className = 'ai-wait'; p.textContent = 'מתמלל… (בערך דקה-שתיים)'; trBody.appendChild(p); return; }
+      if (st && st.s === 'err') {
+        p.className = 'ai-err';
+        p.textContent = st.err + (st.auto ? ' אנסה שוב לבד עוד מעט.' : '');
+        const b = document.createElement('button');
+        b.className = 'tr-retry';
+        b.textContent = 'נסה שוב';
+        b.addEventListener('click', () => { trState.delete(m.id); m.trq = 1; saveRec('notebooks', nb); renderTr(); trSchedule(50); });
+        trBody.append(p, b);
+        return;
+      }
+      p.className = 'ai-wait';
+      p.textContent = m.trq ? (navigator.onLine ? 'מחכה בתור…' : 'מחכה לאינטרנט…') : 'לא תומלל.';
+      trBody.appendChild(p);
+    });
+    const done = g.every((m) => m.tr);
+    $('#trSumA').disabled = !done;
+    $('#trSumB').disabled = !done;
+    $('#trCopy').disabled = !g.some((m) => m.tr);
+  }
+  function closeTr() { trDlg.hidden = true; trView = null; }
+  $('#trClose').addEventListener('click', closeTr);
+  trDlg.addEventListener('pointerdown', (e) => { if (e.target === trDlg) closeTr(); });
+  $('#trCopy').addEventListener('click', async () => {
+    if (!trView) return;
+    try { await navigator.clipboard.writeText(trText(trView.grp)); toast('התמלול הועתק'); } catch (e) { toast('לא הצלחתי להעתיק'); }
+  });
+  let summing = false;
+  async function summarize(kind, fresh) {
+    if (!trView || summing) return;
+    const { nb, grp } = trView, first = grp[0];
+    const title = kind === 'a' ? 'סיכום (רק מההרצאה)' : 'סיכום מורחב (עם תוספות של Gemini)';
+    const again = () => summarize(kind, true);
+    if (!fresh && first.sum && first.sum[kind]) { aiShow(title, first.sum[kind], null, again, 'סיכום מחדש'); return; }
+    summing = true;
+    aiShow(title, null);
+    const token = aiToken;
+    try {
+      const text = await gemini({ contents: [{ role: 'user', parts: [{ text: (kind === 'a' ? SUM_A : SUM_B) + '\n\nהתמלול:\n' + trText(grp) }] }] }, 300000);
+      first.sum = Object.assign({}, first.sum, { [kind]: text });
+      nb.updated = Date.now();
+      saveRec('notebooks', nb);
+      if (token === aiToken) aiShow(title, text, null, again, 'סיכום מחדש');
+    } catch (e) {
+      console.error(e);
+      if (token === aiToken) aiShow(title, null, aiErrText(e), again);
+    } finally { summing = false; }
+  }
+  $('#trSumA').addEventListener('click', () => summarize('a'));
+  $('#trSumB').addEventListener('click', () => summarize('b'));
 
   // ===================== הפעלה =====================
   inkDark = settings.dark;
@@ -5738,6 +5979,7 @@
   const driveLink = DRIVE_CLIENT_ID ? readDriveLink() : null;
   boot().then(() => {
     recRecover(); // הקלטה שנקטעה באמצע
+    trSchedule(8000); // תמלול שחיכה בתור
     if (driveLink) { applyDriveLink(driveLink); return; } // נפתח קישור החיבור הקבוע
     // חזרה מדף ההתחברות של Google: ממשיכים את מה שהתחיל
     if (driveAfter === 'connect') finishConnect();
