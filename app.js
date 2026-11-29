@@ -1913,7 +1913,7 @@
       t.ignored = true;
       if (im) { // לחיצה ארוכה על תמונה: בוחרת רק את התמונה (בלי הכתב שעליה), ותפריט
         selectImage(im);
-        const items = selMenuItems();
+        const items = selMenuItems(L.cx, L.cy);
         if (clipboard) items.push(['הדבקה', () => pasteAt(x, y)]);
         showCtx(L.cx, L.cy, items);
       } else { // מקום ריק: הדבקה (אם יש משהו מועתק) והוספת תמונה בדיוק כאן
@@ -1945,6 +1945,7 @@
     const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
     if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
+    if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     items.push(['מחיקה', deleteSelection]);
@@ -2004,12 +2005,12 @@
         const strokes = l.items.map((st) => { const a = []; for (let i = 0; i < st.pts.length; i += 3) a.push(+st.pts[i].toFixed(2), +st.pts[i + 1].toFixed(2)); return a; });
         const x0 = Math.min(...l.items.map((s) => s.bbox[0])), x1 = Math.max(...l.items.map((s) => s.bbox[2]));
         const r = await P.recognize({ lang, strokes, w: x1 - x0, h: l.y1 - l.y0 });
-        const t = ((r && r.candidates) || [])[0];
-        if (t) texts.push({ t, h: l.y1 - l.y0 });
+        const c = ((r && r.candidates) || []).filter(Boolean).slice(0, 6);
+        if (c.length) texts.push({ t: c[0], h: l.y1 - l.y0, c });
       }
       if (!texts.length) { info('לא זיהיתי טקסט בבחירה. אפשר לנסות שוב.'); return; }
       if (sel !== S) return; // הבחירה השתנתה בינתיים
-      const im = await textImage(texts, ink, lang === 'he');
+      const im = await textImage(texts, ink, lang);
       const action = { add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) };
       commit(action);
       selectImage(im);
@@ -2021,7 +2022,8 @@
     } finally { converting = false; }
   }
   // מצייר את הטקסט לתמונה שקופה במקום הכתב (עברית צמודה לימין, אנגלית לשמאל)
-  async function textImage(texts, ink, rtl) {
+  async function textImage(texts, ink, lang) {
+    const rtl = lang !== 'en';
     const hs = texts.map((x) => x.h).sort((a, b) => a - b), lineH = Math.max(14, Math.min(80, hs[hs.length >> 1]));
     const fs = lineH * 0.8, gap = lineH * 1.3, K = 4; // K: פיקסלים ליחידה, כדי שיהיה חד בזום
     const counts = new Map();
@@ -2043,8 +2045,37 @@
     const box = { cx: rtl ? x1 - W / 2 : x0 + W / 2, cy: y0 + H / 2, iw: W, ih: H };
     return makeImg({
       id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
-      ink: { text: texts.map((x) => x.t).join('\n'), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, pts: Array.from(st.pts) })) },
+      ink: { text: texts.map((x) => x.t).join('\n'), lang, lines: texts.map((x) => ({ t: x.t, h: x.h, c: x.c || [x.t] })), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, pts: Array.from(st.pts) })) },
     });
+  }
+  // הצעות אחרות מהזיהוי: בוחרים שורה (אם יש כמה) ואז נוסח; הטקסט מתחלף באותו מקום, גודל וזווית
+  function altMenu(cx, cy) {
+    const im = sel && sel.img, L = im && im.ink && im.ink.lines;
+    if (!L) return;
+    const alts = (i) => {
+      const list = L[i].c.filter((t) => t !== L[i].t);
+      if (!list.length) { info('אין הצעות אחרות לשורה הזאת.'); return; }
+      showCtx(cx, cy, list.map((t) => [t, () => pickAlt(im, i, t)]));
+    };
+    if (L.length === 1) alts(0);
+    else showCtx(cx, cy, L.map((l, i) => [l.t, () => alts(i)]));
+  }
+  async function pickAlt(im, i, t) {
+    if (busy()) return;
+    try {
+      const k = im.ink, b = k.box;
+      const strokes = k.strokes.map((r) => makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size, pts: r.pts }));
+      const lines = k.lines.map((l, j) => ({ t: j === i ? t : l.t, h: l.h, c: l.c }));
+      const n = await textImage(lines, strokes, k.lang || 'he'), nb = n.ink.box;
+      const sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+      const lx = (nb.cx - b.cx) * sx, ly = (nb.cy - b.cy) * sy;
+      const m = makeImg(Object.assign(imgRec(n), { cx: im.cx + lx * cs - ly * sn, cy: im.cy + lx * sn + ly * cs, iw: nb.iw * sx, ih: nb.ih * sy, ang: im.ang }));
+      clearSelection();
+      commit({ add: [m], remove: [im] });
+      selectImage(m);
+      render();
+      updateUI();
+    } catch (err) { console.error(err); info('ההחלפה לא הצליחה. נסה שוב.'); }
   }
   // חזרה לכתב המקורי, במקום ובגודל שבו הטקסט נמצא עכשיו
   function unconvertSelection() {
