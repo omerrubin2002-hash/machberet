@@ -1015,8 +1015,13 @@
   }
 
   // בזמן גלילה/זום: אם ציור מלא מהיר, מציירים מלא כל פריים; אחרת מציירים מהתמונה השמורה
+  // בזמן תנועת אצבע/תנופה: מהתמונה השמורה (ציור אחד לכרטיס הגרפי) אם היא מוכנה ולא מטושטשת מדי בזום הזה.
+  // הזמן שהכרטיס הגרפי מבזבז על ציור כל הקווים לא נמדד ב-JS, ולכן לא סומכים רק על lastRenderMs.
   function viewChanged() {
-    if (lastRenderMs < 8) { requestRender(); return; }
+    const moving = !!(gesture || inertia);
+    const cacheOk = cacheValid && view.s * dpr <= cacheScale * 1.6;
+    if (lastRenderMs < 8 && !(moving && cacheOk)) { requestRender(); return; }
+    if (moving && !cacheValid) { requestRender(); return; } // לא בונים תמונה באמצע תנועה
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (!fastRaf) fastRaf = requestAnimationFrame(drawFromCache);
   }
