@@ -94,7 +94,6 @@
 <div id="menu" hidden>
   <div class="menu-label">סוג דף</div>
   <div class="paper-grid" id="paperGrid"></div>
-  <button data-cmd="gridsize">גודל משבצת…</button>
   <div class="menu-sep"></div>
   <button data-cmd="cont" id="contBtn">גלילה רציפה בין עמודים</button>
   <button data-cmd="fav" id="favBtn">עמוד מועדף ★</button>
@@ -114,7 +113,7 @@
   <button data-cmd="sums">סיכומים במחברת</button>
   <button data-cmd="ask">שאלה על המחברת (Gemini)</button>
   <button data-cmd="aihist">היסטוריית Gemini</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.16</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.17</div>
   <button data-cmd="pdfExport">ייצוא ל-PDF</button>
   <div class="menu-sep"></div>
   <button data-cmd="fit">התאמה לרוחב המסך</button>
@@ -155,9 +154,16 @@
     <button data-shape="arrow">חץ</button>
     <button data-shape="rect">מלבן</button>
     <button data-shape="ellipse">עיגול</button>
-    <button data-shape="tri">משולש</button>
-    <button data-shape="rtri">ישר זווית</button>
   </div>
+  <div class="menu-label">משולשים</div>
+  <div class="seg">
+    <button data-shape="tri">שווה שוקיים</button>
+    <button data-shape="etri">שווה צלעות</button>
+    <button data-shape="rtri">ישר זווית</button>
+    <button data-shape="r45">45°</button>
+    <button data-shape="r30">30°-60°</button>
+  </div>
+  <button id="triExact" class="wide">משולש בגודל מדויק…</button>
   <label class="toggle"><span>יישור (זווית ישרה, ריבוע, עיגול)</span><input type="checkbox" id="shapeSnap"></label>
   <label class="toggle"><span>צורה בהחזקת העט בסוף הקו</span><input type="checkbox" id="holdShape"></label>
 </div>
