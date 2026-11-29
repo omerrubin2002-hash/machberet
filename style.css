@@ -301,6 +301,18 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 .ai-body ul, .ai-body ol { margin: 0 0 8px; padding-inline-start: 22px; }
 .ai-body code { background: rgba(127, 127, 127, 0.15); border-radius: 4px; padding: 0 4px; }
 .ai-wait { opacity: 0.6; }
+#trDlg {
+  position: fixed; inset: 0; z-index: 48; background: rgba(0, 0, 0, 0.35);
+  display: grid; place-items: center; padding: 16px;
+}
+#trDlg[hidden] { display: none; }
+#trDlg .dlg-box { width: min(620px, 100%); }
+#trDlg .dlg-btns button:disabled { opacity: 0.4; }
+.tr-seg { display: flex; gap: 8px; align-items: baseline; margin: 0 0 6px; }
+.tr-seg .tr-time { flex: 0 0 auto; width: auto; height: auto; padding: 2px 6px; font: inherit; font-size: 13px; color: #1e4fd8; direction: ltr; font-variant-numeric: tabular-nums; border-radius: 6px; }
+.tr-retry { width: auto; height: 40px; padding: 0 14px; font: inherit; color: #1e4fd8; }
+.rec-row .rec-tr { width: auto; padding: 0 8px; font: inherit; font-size: 14px; color: #1e4fd8; flex: 0 0 auto; }
+.rec-row .rec-tr:disabled { opacity: 0.4; }
 .ai-err { color: #b3261e; }
 
 #pagesBtn { width: auto; min-width: 52px; padding: 0 8px; font: inherit; font-size: 15px; font-variant-numeric: tabular-nums; }
