@@ -115,6 +115,11 @@ svg.flip { transform: scaleX(-1); }
 #textDlg[hidden], #triDlg[hidden], #triDlg label[hidden] { display: none; }
 #textDlg .dlg-box { width: min(560px, 100%); }
 #textArea { font: inherit; font-size: 17px; padding: 10px 12px; border: 1px solid #ccc; border-radius: 10px; resize: vertical; min-height: 120px; -webkit-user-select: text; user-select: text; }
+.text-cols { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: -6px; }
+.text-cols button { width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.15); padding: 0; }
+.text-hint { font-size: 12px; color: #777; margin-top: -4px; }
+.text-prev { white-space: pre-wrap; unicode-bidi: plaintext; text-align: start; font-size: 17px; line-height: 1.4; background: #faf9f6; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; max-height: 26vh; overflow-y: auto; }
+.text-prev:empty { display: none; }
 #triDlg .dlg-box { width: min(480px, 100%); }
 .tri-in { display: flex; gap: 12px; }
 .tri-in label { flex: 1 1 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #666; }
