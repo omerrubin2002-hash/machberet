@@ -1,5 +1,5 @@
 ﻿// רשת קודם (כדי לקבל עדכונים מיד), ומטמון כשאין אינטרנט או כשהרשת איטית מדי
-const CACHE = 'machberet-v29';
+const CACHE = 'machberet-v30';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable.png',
   './lib/pdf.min.js', './lib/pdf.worker.min.js', './lib/pdf-lib.min.js'];
