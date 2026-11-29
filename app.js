@@ -105,8 +105,12 @@
       continuous: s.continuous === true,
       drive: (() => { // גיבוי ל-Google Drive
         const d = s.drive && typeof s.drive === 'object' ? s.drive : {};
-        return { on: d.on === true, email: typeof d.email === 'string' ? d.email : '', folderId: typeof d.folderId === 'string' ? d.folderId : '',
-          lastUp: +d.lastUp || 0, sig: typeof d.sig === 'string' ? d.sig : '' };
+        const o = { on: d.on === true, email: typeof d.email === 'string' ? d.email : '', folderId: typeof d.folderId === 'string' ? d.folderId : '',
+          lastUp: +d.lastUp || 0, sig: typeof d.sig === 'string' ? d.sig : '', manual: d.manual === true };
+        // חיבור קבוע (Apps Script). קודם לא נשמר בטעינה, ואחרי פתיחה מחדש האפליקציה ניסתה להתחבר בחלון של Google
+        const sc = d.script;
+        if (sc && typeof sc.url === 'string' && typeof sc.key === 'string' && sc.url && sc.key) o.script = { url: sc.url, key: sc.key };
+        return o;
       })(),
     };
   })();
@@ -4275,7 +4279,10 @@
   // חלון ההתחברות של Google. חייב לבוא מהקשה של המשתמש (אחרת הדפדפן חוסם אותו).
   // אם החלון לא נפתח (קורה באפליקציה מותקנת), עוברים לדף ההתחברות וחוזרים לאפליקציה.
   // after = מה לעשות אחרי חזרה מדף ההתחברות (ואם אין: לא עוברים דף, רק חלון)
+  // באפליקציה לאנדרואיד Google חוסמת התחברות בתוך האפליקציה (מסך לבן): שם רק החיבור הקבוע
+  const isNativeApp = () => { const C = window.Capacitor; return !!(C && C.isNativePlatform && C.isNativePlatform()); };
   async function signIn(after) {
+    if (isNativeApp()) throw needAuth();
     if (!window.google || !google.accounts) {
       try { await loadGis(); } catch (e) { if (after && navigator.onLine) signInRedirect(after); throw needAuth(); }
     }
@@ -4506,6 +4513,7 @@
   function driveOnLibrary() {
     if (!settings.drive.on || !DRIVE_CLIENT_ID || !navigator.onLine) return;
     if (scriptCfg()) { driveAuto(true); return; } // חיבור קבוע: אין חלון התחברות
+    if (isNativeApp()) { if (!tokenOk()) { drv.state = 'auth'; refreshDriveUI(); } else driveAuto(true); return; }
     if (!window.google) loadGis().catch(() => {}); // טוען מראש, כדי שחלון ההתחברות ייפתח מיד בהקשה הבאה
     const want = drv.state === 'auth' || drv.state === 'retry' || (!settings.drive.manual && libSig() !== settings.drive.sig);
     if (want && !tokenOk() && window.google && google.accounts) signIn('').then(() => driveAuto(true), () => { drv.state = 'auth'; refreshDriveUI(); });
@@ -4526,7 +4534,8 @@
     const d = settings.drive;
     if (drv.state === 'up') return 'מעלה גיבוי ל-Drive…';
     if (drv.state === 'offline') return 'אין אינטרנט. הגיבוי שמור בטאבלט ויעלה כשיהיה אינטרנט.';
-    if (drv.state === 'auth') return scriptCfg() ? 'החיבור הקבוע ל-Drive לא ענה. הקשה כאן לנסות שוב.' : 'צריך להתחבר שוב ל-Google כדי להעלות. הקשה כאן.';
+    if (drv.state === 'auth') return scriptCfg() ? 'החיבור הקבוע ל-Drive לא ענה. הקשה כאן לנסות שוב.'
+      : isNativeApp() ? 'צריך להדביק שוב את קוד החיבור ל-Drive (הגדרות ← Drive ← "הדבקת קוד").' : 'צריך להתחבר שוב ל-Google כדי להעלות. הקשה כאן.';
     if (drv.state === 'retry') return 'ההעלאה ל-Drive לא הצליחה. אנסה שוב בעוד כמה דקות (או הקשה כאן).';
     return d.lastUp ? 'גובה ל-Drive: ' + stampText(d.lastUp) : 'עוד לא גובה ל-Drive';
   }
