@@ -2571,20 +2571,21 @@
         if (r.ok) j = await r.json().catch(() => null);
       } catch (e) { /* רשת */ }
       if (!j || !Array.isArray(j.result)) return; // סקריפט ישן / תקלה: ננסה בפעם הבאה
+      let busy = false; // מודל חדש שהיה רק עמוס (503): בודקים שוב מחר, לא בעוד שבוע
       for (const kind of ['main', 'lite']) {
         const cur = kind === 'main' ? (a.main || GEMINI_MODEL) : (a.lite || GEMINI_LITE);
         const cands = j.result.filter((n) => verOf(n, kind) > verOf(cur, kind)).sort((x, y) => verOf(y, kind) - verOf(x, kind));
         for (const n of cands.slice(0, 3)) {
           const t0 = Date.now();
           let ok = false;
-          try { ok = /\S/.test(await gemini1({ contents: [{ role: 'user', parts: [{ text: 'ענה במילה אחת בלבד: מה בירת צרפת?' }] }] }, 25000, n)) && Date.now() - t0 < 20000; } catch (e) { ok = false; }
+          try { ok = /\S/.test(await gemini1({ contents: [{ role: 'user', parts: [{ text: 'ענה במילה אחת בלבד: מה בירת צרפת?' }] }] }, 25000, n)) && Date.now() - t0 < 20000; } catch (e) { ok = false; if (e && (e.ai === 'busy' || e.ai === 'quota')) busy = true; }
           if (!ok) continue;
           if (kind === 'main') { a.prevMain = cur; a.main = n; } else { a.prevLite = cur; a.lite = n; }
           console.log('ai auto', kind, n, Date.now() - t0);
           break;
         }
       }
-      a.at = Date.now();
+      a.at = busy ? Date.now() - 6 * 864e5 : Date.now();
       saveSettings();
     } finally { aiAutoBusy = false; }
   }
@@ -5186,13 +5187,14 @@
     }
     secTitle('Gemini');
     const au = settings.ai.auto;
-    card([row('מודל', aiModel() + (settings.ai.model.trim() ? ' (ידני)' : ' (אוטומטי)') + ' · גיבוי: ' + liteModel() +
-      (au.at ? ' · נבדק ' + stampText(au.at) : ''), pill('שינוי', async () => {
+    card([row('מודל ראשי', aiModel() + (settings.ai.model.trim() ? ' (ידני)' : ' (אוטומטי)') +
+      (au.at ? ' · מודל חדש נבדק ' + stampText(au.at) : ''), pill('שינוי', async () => {
       const r = await dialog({ title: 'שם המודל של Gemini\n(ריק = אוטומטי: המודל המהיר החדש ביותר, נבדק פעם בשבוע)', input: settings.ai.model, placeholder: au.main || GEMINI_MODEL, ok: 'שמירה' });
       if (!r) return;
       settings.ai.model = r.text.replace(/[^\w.\-]/g, '').slice(0, 60);
       saveSettings(); renderLibrary();
-    })), row('בדיקת מודל חדש עכשיו', 'בודק ב-Google אם יצא מודל חדש יותר שעונה מהר', pill('בדיקה', async () => {
+    })), row('כשנגמרת המכסה', 'מודל קל: ' + liteModel() + ' · תמלול: Whisper (Groq)', document.createElement('span')),
+    row('בדיקת מודל חדש עכשיו', 'בודק ב-Google אם יצא מודל חדש יותר שעונה מהר', pill('בדיקה', async () => {
       if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
       const before = aiModel() + '|' + liteModel();
       toast('בודק…');
