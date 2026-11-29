@@ -905,8 +905,7 @@
     curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); strokes = info.strokes; images = info.images; pageDirty = false;
     settings.page = pg.id; saveSettings();
     if (curNb.last !== pg.id) { curNb.last = pg.id; saveRec('notebooks', curNb); }
-    let h = histories.get(pg.id);
-    if (!h) { h = { u: [], r: [] }; histories.set(pg.id, h); }
+    const h = historyFor(pg.id);
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     view.oy += o.rel * view.s;
@@ -1110,6 +1109,47 @@
     if (undoStack.length > 500) undoStack.shift();
     redoStack.length = 0;
     updateUndoUI();
+    saveUndoSoon();
+  }
+  // ----- ביטול/שחזור נשמרים גם אחרי יציאה מהעמוד או מהאפליקציה (לכל עמוד, 50 הפעולות האחרונות) -----
+  // נשמר במאגר files בשם 'undo:<עמוד>'. נמחק כשהעמוד נמחק סופית (gcFiles).
+  const UNDO_KEEP = 50;
+  const undoItem = (k) => (k.img ? Object.assign(imgRec(k), { img: true })
+    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts });
+  const undoBack = (r) => (r.img ? makeImg(r) : makeStroke(r));
+  let undoTimer = 0, undoPid = null;
+  function saveUndoSoon() {
+    if (!curPage) return;
+    if (undoPid && undoPid !== curPage) saveUndoNow();
+    undoPid = curPage;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(saveUndoNow, 1500);
+  }
+  function saveUndoNow() {
+    clearTimeout(undoTimer); undoTimer = 0;
+    const pid = undoPid; undoPid = null;
+    const h = pid && histories.get(pid);
+    if (!h) return;
+    if (h.loading) { undoPid = pid; undoTimer = setTimeout(saveUndoNow, 1000); return; } // מחכים שההיסטוריה הישנה תיטען
+    const ser = (list) => list.slice(-UNDO_KEEP).map((a) => ({ add: a.add.map(undoItem), remove: a.remove.map(undoItem) }));
+    const rec = { id: 'undo:' + pid, u: ser(h.u), r: ser(h.r) };
+    persist(() => DB.putFile(rec));
+  }
+  // היסטוריה של עמוד: מהזיכרון, ואם אין, נטענת מהמכשיר
+  function historyFor(pid) {
+    let h = histories.get(pid);
+    if (h) return h;
+    h = { u: [], r: [], loading: true };
+    histories.set(pid, h);
+    DB.getFile('undo:' + pid).then((rec) => {
+      if (rec) { // מה שנעשה בזמן הטעינה נשאר אחרון בתור; "שחזור" ישן רק אם עוד לא נעשה כלום
+        const de = (a) => ({ add: a.add.map(undoBack), remove: a.remove.map(undoBack) });
+        const fresh = h.u.length > 0;
+        h.u.unshift(...(rec.u || []).map(de));
+        if (!fresh && !h.r.length) h.r.push(...(rec.r || []).map(de));
+      }
+    }).catch((err) => console.error(err)).finally(() => { h.loading = false; if (curPage === pid) updateUndoUI(); });
+    return h;
   }
   function commit(a, alreadyDrawn) {
     removeStrokes(a.remove);
@@ -1123,14 +1163,14 @@
     const a = undoStack.pop(); if (!a) return;
     clearSelection();
     removeStrokes(a.add); addStrokes(a.remove);
-    redoStack.push(a); updateUndoUI();
+    redoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
   function redo() {
     if (busy() || viewOnly || loading) return;
     const a = redoStack.pop(); if (!a) return;
     clearSelection();
     removeStrokes(a.remove); addStrokes(a.add);
-    undoStack.push(a); updateUndoUI();
+    undoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
   function updateUndoUI() {
     $('#undo').disabled = !undoStack.length;
@@ -2276,7 +2316,7 @@
     if (selDrag) endSelDrag();
   }
   window.addEventListener('pagehide', flushLive);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); if (undoPid) saveUndoNow(); } });
 
   document.addEventListener('keydown', (e) => {
     if (!dlg.hidden || !library.hidden) {
@@ -2820,8 +2860,7 @@
     curNb = nb; curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg);
     settings.nb = nb.id; settings.page = pg.id; saveSettings();
     if (nb.last !== pg.id) { nb.last = pg.id; saveRec('notebooks', nb); }
-    let h = histories.get(pg.id);
-    if (!h) { h = { u: [], r: [] }; histories.set(pg.id, h); }
+    const h = historyFor(pg.id);
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     strokes = []; images = []; pageDirty = false;
@@ -3683,10 +3722,15 @@
   }
   // קובצי PDF שאף עמוד (גם בסל) כבר לא משתמש בהם נמחקים
   function gcFiles() {
-    const used = new Set();
-    for (const nb of lib.notebooks.values()) for (const p of nb.pages) if (p.bg) used.add(p.bg.file);
+    const used = new Set(), pids = new Set();
+    for (const nb of lib.notebooks.values()) for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
     persist(async () => {
-      const ids = (await DB.fileIds()).filter((id) => !used.has(id) && !String(id).startsWith('outbox:'));
+      const ids = (await DB.fileIds()).filter((id) => {
+        const s = String(id);
+        if (s.startsWith('outbox:')) return false;
+        if (s.startsWith('undo:')) return !pids.has(s.slice(5)); // היסטוריית ביטול של עמוד שנמחק סופית
+        return !used.has(id);
+      });
       if (ids.length) await DB.delFiles(ids);
       for (const id of ids) pdfDocs.delete(id);
     });
