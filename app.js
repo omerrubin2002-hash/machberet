@@ -11,10 +11,10 @@
   const PAPER_TYPES = ['blank', 'lines', 'grid', 'eng', 'cornell'];
   const ENG_MINOR = 12.5, ENG_MAJOR = 62.5;               // הנדסאי: משבצת קטנה, וקו עבה כל 5
   const CORNELL_X = PAGE_W - 280; // קורנל: עמודת הערות מימין, סיכום 270 מעל תחתית הדף
-  const PEN_TYPES = ['felt', 'fountain', 'brush', 'pencil'];
+  const PEN_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil'];
   const PEN_SIZES = [1.5, 2.5, 3.5, 5, 7, 10];   // עובי בסיס ביחידות דף (דף = 1000 יחידות רוחב)
   const PEN_DOTS = [3, 4.5, 6, 8, 10.5, 13];     // גודל הנקודה בכפתור
-  const PEN_DEFAULT_IDX = { felt: 2, fountain: 2, brush: 3, pencil: 2 };
+  const PEN_DEFAULT_IDX = { felt: 2, fountain: 2, fine: 2, brush: 3, pencil: 2 };
   const HL_SIZES = [8, 12, 16, 22, 28, 36];
   const HL_DOTS = [6, 8, 10, 12, 14, 16];
   const HL_ALPHA = 0.42;
@@ -57,6 +57,9 @@
   let selDrag = null;     // הזזה / שינוי גודל של הבחירה
   let renderHide = null, renderExtra = null; // בזמן גרירת בחירה: מה להסתיר / להוסיף בדף
   let penIsDown = false, lastPenAt = -1e9;
+  let shapeLive = null;   // צורה שמצוירת עכשיו בכלי הצורות
+  let shapeEdit = null;   // הצורה האחרונה (ידיות לגרירת פינות/קצוות): { st, drag }
+  let laserLive = null, laserPts = [], laserRaf = 0; // מצביע לייזר (לא נשמר)
 
   // מחברת ועמוד פתוחים
   let curNb = null, curPage = null, curType = 'grid', loading = true, pageDirty = false, viewOnly = false;
@@ -83,7 +86,12 @@
     return {
       penColors, hlColors,
       lassoMode: s.lassoMode === 'whole' ? 'whole' : 'cut',
-      tool: ['pen', 'hl', 'eraser', 'lasso'].includes(s.tool) ? s.tool : 'pen',
+      tool: ['pen', 'hl', 'eraser', 'lasso', 'shape', 'laser'].includes(s.tool) ? s.tool : 'pen',
+      shape: {
+        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri'].includes(s.shape.kind) ? s.shape.kind : 'line',
+        snap: !(s.shape && s.shape.snap === false),
+      },
+      holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
       lastInk: s.lastInk === 'hl' ? 'hl' : 'pen',
       penType: PEN_TYPES.includes(s.penType) ? s.penType : 'fountain',
       pens,
@@ -228,24 +236,27 @@
   // נקודות גולמיות: מערך שטוח [x, y, לחץ, ...]. הקו מצויר כאיחוד של עיגולים
   // ו"קפסולות" בין נקודות מוחלקות, כך שהעובי משתנה בצורה רציפה.
   // סוגי קו: felt (עובי אחיד), fountain (לפי לחץ), brush (לחץ + מתחדד בקצוות), pencil (מרקם), hl (מדגש)
-  function brushTL(size) { return size * 6 + 6; } // אורך ההתחדדות בקצוות המכחול
+  // סוגים שמתחדדים בקצוות: מכחול (חזק), נובע דק (בעדינות)
+  const tapers = (type) => type === 'brush' || type === 'fine';
+  function brushTL(size, type) { return type === 'fine' ? size * 4 + 5 : size * 6 + 6; } // אורך ההתחדדות בקצוות
   function baseRadius(st, p) {
     switch (st.type) {
       case 'felt': return st.size * 0.45;
       case 'hl': return st.size * 0.5;
       case 'pencil': return st.size * (0.5 + 0.6 * p) * 0.5;
       case 'brush': return st.size * (0.2 + 1.3 * p) * 0.5;
+      case 'fine': return st.size * (0.28 + 0.32 * p) * 0.5; // נובע דק: דק יותר, טווח לחץ צר
       default: return st.size * (0.35 + 0.95 * p) * 0.5;
     }
   }
   function radiusAt(st, p, s) {
     const r = baseRadius(st, p);
-    if (st.type !== 'brush') return r;
-    const tl = Math.max(0.5, Math.min(brushTL(st.size), st.total * 0.45));
+    if (!tapers(st.type)) return r;
+    const tl = Math.max(0.5, Math.min(brushTL(st.size, st.type), st.total * 0.45));
     let f = Math.min(1, s / tl, (st.total - s) / tl);
     if (!(f > 0)) f = 0;
     f = f * (2 - f);
-    return r * (0.08 + 0.92 * f);
+    return r * (st.type === 'fine' ? 0.4 + 0.6 * f : 0.08 + 0.92 * f);
   }
 
   const A = [0, 0, 0], B = [0, 0, 0], C = [0, 0, 0], D = [0, 0, 0];
@@ -323,7 +334,7 @@
       if (y < y0) y0 = y; if (y > y1) y1 = y;
     }
     let arc = null, total = 0;
-    if (type === 'brush') {
+    if (tapers(type)) {
       arc = new Float32Array(n);
       for (let i = 1; i < n; i++) arc[i] = arc[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]);
       total = arc[n - 1];
@@ -892,7 +903,7 @@
     const vx1 = Math.min(PAGE_W, (W - ox) / s), vy1 = Math.min(PAGE_H, (H - oy) / s);
     if (vx1 > vx0 && vy1 > vy0) {
       drawPage(ctx, 1 / s, vx0, vy0, vx1, vy1);
-      if (live && live.n && live.type !== 'hl') { // מדגש בזמן כתיבה מצויר בשכבה העליונה
+      if (live && live.n && live.type !== 'hl' && !live.shaped) { // מדגש בזמן כתיבה מצויר בשכבה העליונה
         const p = new Path2D();
         startDot(p, live.pts, live.n, live);
         for (let i = 0; i < live.next; i++) emitSegment(p, live.pts, live.n, i, live);
@@ -908,6 +919,7 @@
     lastRenderAt = performance.now();
     lastRenderMs = lastRenderAt - t0;
     if (sel) drawSelOverlay();
+    else if (shapeEdit) drawShapeHandles();
   }
 
   // תמונה של הדף כולו, להזזה וזום חלקים (מציירים ממנה בזמן תנועה, ובסוף ציור חד)
@@ -953,6 +965,7 @@
     rendered = { s, ox: view.ox, oy: view.oy };
     fromCache = true;
     if (sel) drawSelOverlay();
+    else if (shapeEdit) drawShapeHandles();
   }
 
   function requestRender() {
@@ -1107,7 +1120,7 @@
     pushAction(a);
     maybeGrow(a.add);
   }
-  function busy() { return live || eraseState || lassoLive || selDrag; }
+  function busy() { return live || eraseState || lassoLive || selDrag || shapeLive || laserLive || (shapeEdit && shapeEdit.drag); }
   function undo() {
     if (busy() || viewOnly || loading) return;
     const a = undoStack.pop(); if (!a) return;
@@ -1153,7 +1166,7 @@
     if (L.type === 'hl') { liveDrawHL(); return; }
     const p = new Path2D();
     let any = false;
-    const brush = L.type === 'brush', tl = brushTL(L.size);
+    const brush = tapers(L.type), tl = brushTL(L.size, L.type);
     // במכחול: הקטע האחרון (באורך ההתחדדות) נשאר בשכבה העליונה עד הרמת העט
     while (L.next <= L.n - 4 && (!brush || L.arc[L.n - 1] - L.arc[L.next + 1] > tl)) {
       emitSegment(p, L.pts, L.n, L.next, L); L.next++; any = true;
@@ -1251,9 +1264,21 @@
       commit({ add: [st], remove: [] }, true);
       return;
     }
+    clearTimeout(holdTimer);
+    if (L.shaped) { // העט הוחזק בסוף צורה: הקו המקורי נשמר (ביטול אחד מחזיר אותו), ומעליו הצורה הנקייה
+      const orig = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
+      if (L.fast) hideInkSoon();
+      overlayDirty = true; clearOverlay();
+      commit({ add: [orig], remove: [] });
+      const st = shapeStroke(L.shaped, L);
+      commit({ add: [st], remove: [orig] });
+      shapeEdit = { st };
+      render();
+      return;
+    }
     const st = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
     let p;
-    if (st.type === 'brush' && st.total * 0.45 < brushTL(st.size)) p = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש
+    if (tapers(st.type) && st.total * 0.45 < brushTL(st.size, st.type)) p = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש
     else {
       p = new Path2D();
       for (let i = L.next; i < L.n - 1; i++) emitSegment(p, st.pts, st.n, i, st);
@@ -1266,6 +1291,317 @@
       if (hits.length) { commit({ add: [], remove: hits }); requestRender(); return; }
     }
     commit({ add: [st], remove: [] }, true);
+  }
+
+  // ===================== צורות (כלי צורות + החזקת העט בסוף צורה) =====================
+  // צורה = { k: line|arrow|rect|ellipse|tri|quad, p: נקודות שליטה }. rect/ellipse: p = [x0,y0,x1,y1] (מלבן חוסם).
+  // הצורה נשמרת כקו רגיל (נקודות בלחץ אחיד), כך שמחק, לאסו, גיבוי ו-PDF עובדים כרגיל. st.shape רק בזיכרון (לידיות).
+  const HOLD_MS = 550;
+  let holdTimer = 0;
+  const sq = (v) => String(Math.round(v / GRID * 10) / 10); // יחידות דף → משבצות
+  function shapePoly(sh, size) {
+    const p = sh.p;
+    switch (sh.k) {
+      case 'line': return p.slice(0, 4);
+      case 'arrow': {
+        const dx = p[2] - p[0], dy = p[3] - p[1], d = Math.hypot(dx, dy) || 1, a = Math.atan2(dy, dx);
+        const L = Math.min(d * 0.45, Math.max(14, size * 4.5)), w = 0.47;
+        return [p[0], p[1], p[2], p[3], p[2] - L * Math.cos(a - w), p[3] - L * Math.sin(a - w), p[2], p[3], p[2] - L * Math.cos(a + w), p[3] - L * Math.sin(a + w)];
+      }
+      case 'rect': { const [x0, y0, x1, y1] = p; return [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0]; }
+      case 'ellipse': {
+        const cx = (p[0] + p[2]) / 2, cy = (p[1] + p[3]) / 2, rx = Math.abs(p[2] - p[0]) / 2, ry = Math.abs(p[3] - p[1]) / 2;
+        const n = Math.max(24, Math.min(180, Math.ceil(Math.PI * (rx + ry) / 3))), out = [];
+        for (let i = 0; i <= n; i++) { const t = i / n * Math.PI * 2 - Math.PI / 2; out.push(cx + rx * Math.cos(t), cy + ry * Math.sin(t)); }
+        return out;
+      }
+      default: return p.concat([p[0], p[1]]); // tri / quad: מצולע סגור
+    }
+  }
+  function shapeStroke(sh, base) {
+    const poly = shapePoly(sh, base.size), pts = [];
+    for (let i = 0; i < poly.length; i += 2) {
+      if (i) { // נקודות ביניים כל 3 יחידות (מחק שטח וחיתוך בלאסו מדויקים, הפינות נשארות חדות)
+        const x0 = poly[i - 2], y0 = poly[i - 1], d = Math.hypot(poly[i] - x0, poly[i + 1] - y0), k = Math.ceil(d / 3);
+        for (let j = 1; j < k; j++) pts.push(x0 + (poly[i] - x0) * j / k, y0 + (poly[i + 1] - y0) * j / k, 0.5);
+      }
+      pts.push(poly[i], poly[i + 1], 0.5);
+    }
+    if (pts.length < 6) pts.push(pts[0] + 0.01, pts[1], 0.5);
+    const type = base.type === 'brush' ? 'fountain' : base.type; // מכחול נעשה דק מאוד בקצוות: בצורה נראה כמו חור
+    const st = makeStroke({ id: newId(), page: curPage, type, color: base.color, size: base.size, t: base.t || Date.now(), pts: Float32Array.from(pts) });
+    st.shape = { k: sh.k, p: sh.p.slice() };
+    return st;
+  }
+  // יישור: קו/חץ נצמד לזווית של 45° (אופקי, אנכי, אלכסון) כשהוא קרוב אליה
+  function snapEnd(x0, y0, x, y) {
+    if (!settings.shape.snap) return [x, y];
+    const d = Math.hypot(x - x0, y - y0), a = Math.atan2(y - y0, x - x0), st = Math.PI / 4, k = Math.round(a / st) * st;
+    return Math.abs(a - k) < 7 * Math.PI / 180 ? [x0 + d * Math.cos(k), y0 + d * Math.sin(k)] : [x, y];
+  }
+  function snapBox(x0, y0, x, y) { // מלבן/עיגול כמעט ריבועי → ריבוע/עיגול מדויק
+    if (!settings.shape.snap) return [x, y];
+    const w = Math.abs(x - x0), h = Math.abs(y - y0), m = Math.max(w, h);
+    return Math.abs(w - h) < m * 0.08 ? [x0 + Math.sign(x - x0 || 1) * m, y0 + Math.sign(y - y0 || 1) * m] : [x, y];
+  }
+  function buildShape(k, x0, y0, x, y) {
+    if (k === 'line' || k === 'arrow') { [x, y] = snapEnd(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
+    if (k === 'rect' || k === 'ellipse') { [x, y] = snapBox(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
+    return { k: 'tri', p: [(x0 + x) / 2, y0, x, y, x0, y] };
+  }
+  function shapeLabel(sh) {
+    const p = sh.p;
+    if (sh.k === 'line' || sh.k === 'arrow') {
+      let deg = Math.round(-Math.atan2(p[3] - p[1], p[2] - p[0]) * 180 / Math.PI);
+      if (deg < 0) deg += 180; if (deg === 180) deg = 0;
+      return sq(Math.hypot(p[2] - p[0], p[3] - p[1])) + ' משבצות · ' + deg + '°';
+    }
+    const b = polyBox(p);
+    return sq(b[2] - b[0]) + ' × ' + sq(b[3] - b[1]) + ' משבצות';
+  }
+  // ידיות: פינות המלבן החוסם (מלבן/עיגול), או נקודות השליטה (קו, חץ, משולש, מרובע)
+  function shapeHandles(sh) {
+    const p = sh.p;
+    if (sh.k === 'rect' || sh.k === 'ellipse') return [[p[0], p[1]], [p[2], p[1]], [p[2], p[3]], [p[0], p[3]]];
+    const out = [];
+    for (let i = 0; i < p.length; i += 2) out.push([p[i], p[i + 1]]);
+    return out;
+  }
+  function moveHandle(sh, i, x, y) {
+    const p = sh.p.slice();
+    if (sh.k === 'rect' || sh.k === 'ellipse') {
+      const o = shapeHandles(sh)[(i + 2) % 4];
+      [x, y] = snapBox(o[0], o[1], x, y);
+      return { k: sh.k, p: [o[0], o[1], x, y] };
+    }
+    if ((sh.k === 'line' || sh.k === 'arrow')) { const j = i ? 0 : 2; [x, y] = snapEnd(p[j], p[j + 1], x, y); }
+    p[i * 2] = x; p[i * 2 + 1] = y;
+    return { k: sh.k, p };
+  }
+  function drawLabel(text, wxp, wyp) {
+    const sx = wxp * rendered.s + rendered.ox, sy = wyp * rendered.s + rendered.oy - 34;
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    octx.globalAlpha = 1;
+    octx.font = '600 14px system-ui, sans-serif';
+    octx.direction = 'rtl';
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    const w = octx.measureText(text).width + 16, x = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, sx)), y = Math.max(16, sy);
+    octx.fillStyle = 'rgba(30,30,30,0.85)';
+    octx.beginPath();
+    if (octx.roundRect) octx.roundRect(x - w / 2, y - 13, w, 26, 13); else octx.rect(x - w / 2, y - 13, w, 26);
+    octx.fill();
+    octx.fillStyle = '#fff';
+    octx.fillText(text, x, y + 1);
+  }
+  function drawHandleDots(sh) {
+    setWorld(octx, rendered);
+    const r = 7 / rendered.s;
+    for (const [x, y] of shapeHandles(sh)) {
+      octx.beginPath(); octx.arc(x, y, r, 0, Math.PI * 2);
+      octx.globalAlpha = 1; octx.fillStyle = '#fff'; octx.fill();
+      octx.lineWidth = 2 / rendered.s; octx.strokeStyle = SEL_BLUE; octx.stroke();
+    }
+  }
+  function drawShapePreview(st, label, lx, ly, handles) {
+    overlayDirty = true; clearOverlay();
+    fillWorld(octx, buildPath(st), st);
+    if (handles) drawHandleDots(st.shape);
+    if (label) drawLabel(label, lx, ly);
+    overlayDirty = true;
+  }
+  function drawShapeHandles() {
+    const E = shapeEdit;
+    if (!E) return;
+    if (!strokes.includes(E.st)) { shapeEdit = null; overlayDirty = true; clearOverlay(); return; } // בוטל / נמחק / עמוד אחר
+    if (E.drag && E.drag.st2) { const h = shapeHandles(E.drag.st2.shape)[E.drag.i]; drawShapePreview(E.drag.st2, shapeLabel(E.drag.st2.shape), h[0], h[1], true); return; }
+    overlayDirty = true; clearOverlay();
+    drawHandleDots(E.st.shape);
+    overlayDirty = true;
+  }
+  function dropShapeEdit() {
+    if (!shapeEdit) return;
+    shapeEdit = null;
+    overlayDirty = true; clearOverlay();
+  }
+  function shapeHandleHit(x, y) {
+    if (!shapeEdit || !strokes.includes(shapeEdit.st)) return -1;
+    const hs = shapeHandles(shapeEdit.st.shape), R = 22 / view.s;
+    let best = -1, bd = R;
+    hs.forEach(([hx, hy], i) => { const d = Math.hypot(hx - x, hy - y); if (d < bd) { bd = d; best = i; } });
+    return best;
+  }
+  const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t });
+  function moveShapeHandle(x, y) {
+    const E = shapeEdit, D = E.drag;
+    if (!D.st2) { renderHide = new Set([E.st.id]); render(); }
+    D.st2 = shapeStroke(moveHandle(E.st.shape, D.i, x, y), baseOf(E.st));
+    drawShapeHandles();
+  }
+  function endShapeHandle() {
+    const E = shapeEdit, D = E.drag;
+    E.drag = null;
+    renderHide = null;
+    if (D.st2) { commit({ add: [D.st2], remove: [E.st] }); E.st = D.st2; }
+    render();
+  }
+  // כלי הצורות: גוררים מנקודה לנקודה
+  function startShape(e, x, y) {
+    const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
+    shapeLive = {
+      pointerId: e.pointerId, x0: x, y0: y, kind: settings.shape.kind, st: null,
+      base: { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx], t: Date.now() },
+    };
+  }
+  function moveShape(x, y) {
+    const S = shapeLive, sh = buildShape(S.kind, S.x0, S.y0, x, y);
+    S.st = shapeStroke(sh, S.base);
+    const end = shapeHandles(sh), h = end[S.kind === 'tri' ? 1 : S.kind === 'rect' || S.kind === 'ellipse' ? 2 : 1];
+    drawShapePreview(S.st, shapeLabel(sh), h[0], h[1], false);
+  }
+  function endShape() {
+    const S = shapeLive;
+    shapeLive = null;
+    overlayDirty = true; clearOverlay();
+    if (!S.st) return;
+    const b = polyBox(S.st.shape.p);
+    if (Math.max(b[2] - b[0], b[3] - b[1]) < 4) return; // הקשה בלי גרירה
+    commit({ add: [S.st], remove: [] });
+    shapeEdit = { st: S.st };
+    render();
+  }
+
+  // ----- זיהוי צורה מכתב יד (רק אחרי החזקת העט, אחרת הקו נשאר בדיוק כמו שצויר) -----
+  function holdCheck() {
+    const L = live, j = (L.n - 1) * 3, x = L.pts[j], y = L.pts[j + 1];
+    if (L.hold && Math.hypot(x - L.hold.x, y - L.hold.y) < 4 / view.s) return; // העט כמעט לא זז
+    L.hold = { x, y };
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => holdFire(L), HOLD_MS);
+  }
+  function holdFire(L) {
+    if (live !== L || L.shaped || L.n < 8) return;
+    const sh = recognizeShape(L.pts, L.n);
+    if (!sh) return;
+    L.shaped = sh;
+    if (L.fast) inkC.style.visibility = 'hidden';
+    render(); // הקו החופשי נעלם (עדיין לא נשמר), הצורה מוצגת מעליו
+    drawShapePreview(shapeStroke(sh, L), '', 0, 0, false);
+  }
+  function resample(P, N) {
+    let len = 0;
+    for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    const step = len / (N - 1), out = [P[0].slice()];
+    let acc = 0, prev = P[0];
+    for (let i = 1; i < P.length; i++) {
+      let cur = P[i], d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+      while (acc + d >= step && d > 0) {
+        const t = (step - acc) / d, q = [prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t];
+        out.push(q); prev = q; d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]); acc = 0;
+      }
+      acc += d; prev = cur;
+    }
+    if (out.length < N) out.push(P[P.length - 1].slice());
+    return { pts: out, len };
+  }
+  function rdp(P, eps, a, b, keep) {
+    let md = 0, mi = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = ptSegDist(P[i][0], P[i][1], P[a][0], P[a][1], P[b][0], P[b][1]);
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > eps) { rdp(P, eps, a, mi, keep); keep.push(mi); rdp(P, eps, mi, b, keep); }
+  }
+  function recognizeShape(pts, n) {
+    const P = [];
+    for (let i = 0; i < n; i++) P.push([pts[i * 3], pts[i * 3 + 1]]);
+    const { pts: R, len } = resample(P, 72);
+    const b = polyBox(R.flat()), w = b[2] - b[0], h = b[3] - b[1], big = Math.max(w, h);
+    if (big < 20) return null;
+    const s = P[0], e = P[n - 1], gap = Math.hypot(e[0] - s[0], e[1] - s[1]);
+    if (gap > Math.max(14, len * 0.14)) { // פתוח: רק קו ישר
+      let md = 0;
+      for (const q of R) md = Math.max(md, ptSegDist(q[0], q[1], s[0], s[1], e[0], e[1]));
+      if (gap < 40 || md > Math.max(4, gap * 0.06)) return null; // קצר מדי = כנראה אות (ו, 1), לא קו
+      const [x, y] = snapEnd(s[0], s[1], e[0], e[1]);
+      return { k: 'line', p: [s[0], s[1], x, y] };
+    }
+    if (Math.min(w, h) < 10) return null;
+    // עיגול / אליפסה: מרחק ממוצע מהאליפסה שבתוך המלבן החוסם
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = w / 2, ry = h / 2;
+    let err = 0;
+    for (const q of R) err += Math.abs(Math.hypot((q[0] - cx) / rx, (q[1] - cy) / ry) - 1);
+    err /= R.length;
+    if (err < 0.1) {
+      const [x, y] = snapBox(b[0], b[1], b[2], b[3]);
+      return { k: 'ellipse', p: [b[0], b[1], x, y] };
+    }
+    // מצולע: מתחילים מהנקודה הרחוקה מהמרכז (כנראה פינה) ומפשטים
+    const C = R.slice(0, -1);
+    let i0 = 0, fd = 0;
+    C.forEach((q, i) => { const d = Math.hypot(q[0] - cx, q[1] - cy); if (d > fd) { fd = d; i0 = i; } });
+    const L = C.slice(i0).concat(C.slice(0, i0)); L.push(L[0]);
+    const keep = [0];
+    rdp(L, len * 0.045, 0, L.length - 1, keep);
+    let V = keep.map((i) => L[i]);
+    // מורידים פינות כמעט ישרות / צמודות
+    for (let changed = true; changed && V.length > 3;) {
+      changed = false;
+      for (let i = 0; i < V.length; i++) {
+        const a = V[(i + V.length - 1) % V.length], c = V[(i + 1) % V.length], v = V[i];
+        const ang = Math.abs(Math.atan2(a[1] - v[1], a[0] - v[0]) - Math.atan2(c[1] - v[1], c[0] - v[0]));
+        const inner = Math.min(ang, Math.PI * 2 - ang);
+        if (inner > 155 * Math.PI / 180 || Math.hypot(a[0] - v[0], a[1] - v[1]) < len * 0.06) { V.splice(i, 1); changed = true; break; }
+      }
+    }
+    if (V.length === 3) return { k: 'tri', p: V.flat() };
+    if (V.length === 4) {
+      const axis = V.every((v, i) => {
+        const u = V[(i + 1) % 4], a = Math.abs(Math.atan2(u[1] - v[1], u[0] - v[0])) % (Math.PI / 2);
+        return Math.min(a, Math.PI / 2 - a) < 12 * Math.PI / 180;
+      });
+      if (axis) {
+        const xs = V.map((v) => v[0]).sort((p, q) => p - q), ys = V.map((v) => v[1]).sort((p, q) => p - q);
+        const x0 = (xs[0] + xs[1]) / 2, x1 = (xs[2] + xs[3]) / 2, y0 = (ys[0] + ys[1]) / 2, y1 = (ys[2] + ys[3]) / 2;
+        const [x, y] = snapBox(x0, y0, x1, y1);
+        return { k: 'rect', p: [x0, y0, x, y] };
+      }
+      return { k: 'quad', p: V.flat() };
+    }
+    return null;
+  }
+
+  // ----- מצביע לייזר: שובל אדום שנעלם תוך פחות משנייה. לא נשמר ולא נכנס לביטול -----
+  const LASER_LIFE = 900;
+  function laserAdd(x, y) {
+    laserPts.push({ x, y, t: performance.now() });
+    if (!laserRaf) laserRaf = requestAnimationFrame(laserFrame);
+  }
+  function laserFrame() {
+    laserRaf = 0;
+    const now = performance.now(), last = laserPts[laserPts.length - 1];
+    laserPts = laserPts.filter((p) => now - p.t < LASER_LIFE || (laserLive && p === last));
+    overlayDirty = true; clearOverlay();
+    if (!laserPts.length) return;
+    setWorld(octx, rendered);
+    octx.lineCap = octx.lineJoin = 'round';
+    const s = rendered.s;
+    for (const [lw, col] of [[14, '255,60,60,0.22'], [5, '255,40,40,0.95'], [2, '255,235,235,1']]) {
+      octx.lineWidth = lw / s;
+      for (let i = 1; i < laserPts.length; i++) {
+        const a = laserPts[i - 1], b = laserPts[i], f = Math.max(0, 1 - (now - b.t) / LASER_LIFE);
+        const c = col.split(','); c[3] = String(+c[3] * f);
+        octx.strokeStyle = 'rgba(' + c.join(',') + ')';
+        octx.beginPath(); octx.moveTo(a.x, a.y); octx.lineTo(b.x, b.y); octx.stroke();
+      }
+    }
+    if (laserLive && last) {
+      octx.globalAlpha = 1;
+      octx.fillStyle = 'rgba(255,40,40,0.35)'; octx.beginPath(); octx.arc(last.x, last.y, 11 / s, 0, Math.PI * 2); octx.fill();
+      octx.fillStyle = '#ff2a2a'; octx.beginPath(); octx.arc(last.x, last.y, 5 / s, 0, Math.PI * 2); octx.fill();
+    }
+    overlayDirty = true;
+    laserRaf = requestAnimationFrame(laserFrame);
   }
 
   // ===================== מחק =====================
@@ -1956,7 +2292,7 @@
     updateUI();
   }
   function selStyleMenu(cx, cy, what) {
-    if (what === 'type') showCtx(cx, cy, [['כדורי', 'felt'], ['נובע', 'fountain'], ['מכחול', 'brush'], ['עיפרון', 'pencil']]
+    if (what === 'type') showCtx(cx, cy, [['כדורי', 'felt'], ['נובע', 'fountain'], ['נובע דק', 'fine'], ['מכחול', 'brush'], ['עיפרון', 'pencil']]
       .map(([label, t]) => [label, () => restyleSelection({ type: t })]));
     else showCtx(cx, cy, settings.penColors.map((c) => ['', () => restyleSelection({ color: c }), c]));
   }
@@ -2075,7 +2411,14 @@
   const EXPLAIN_PROMPT = 'זו תמונה מתוך מחברת של סטודנט: כתב יד שלו ו/או שקופית מהרצאה. ' +
     'הסבר בעברית, בצורה ברורה וקצרה, מה מופיע כאן ומה המשמעות שלו. ' +
     'אם זו שאלה או תרגיל: פתור והסבר צעד אחר צעד. אם משהו לא קריא, אמור מה לא הצלחת לקרוא. ' +
-    'בלי LaTeX: כתוב נוסחאות בטקסט רגיל עם סימנים כמו ², √, ×, ÷, π. אפשר כותרות קצרות ורשימות.';
+    'בלי LaTeX: כתוב נוסחאות בטקסט רגיל עם סימנים כמו ², √, ×, ÷, π. אפשר כותרות קצרות ורשימות.\n' +
+    'חשוב: השורה הראשונה בתשובה תהיה רק "נושא: " ואחריו המשוואה או הנושא שבתמונה, בקצרה (עד 50 תווים). אחריה ההסבר.';
+  // "נושא: ..." מהשורה הראשונה → כותרת בהיסטוריה (ולא מוצג בתוך ההסבר)
+  function splitTopic(text) {
+    const m = text.match(/^\s*\**\s*נושא\s*:\s*\**\s*(.+?)\s*\**\s*(?:\n|$)/);
+    if (!m) return { a: text, label: '' };
+    return { a: text.slice(m[0].length).trim() || text, label: m[1].replace(/\*+/g, '').slice(0, 60) };
+  }
   let explaining = false;
   async function explainSelection() {
     if (!sel || !sel.poly || (explaining && !aiDlg.hidden)) return; // חלון נסגר = אפשר לשאול מחדש (התשובה הישנה לא תוצג)
@@ -2088,7 +2431,8 @@
       let thumb = '';
       try { thumb = 'data:image/jpeg;base64,' + await selectionJpeg(360, 0.6); } catch (e) { /* בלי תמונה קטנה */ }
       const text = await gemini({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: EXPLAIN_PROMPT }] }] });
-      const ent = logAi(nb, { kind: 'explain', a: text, img: thumb });
+      const tp = splitTopic(text);
+      const ent = logAi(nb, { kind: 'explain', a: tp.a, label: tp.label, img: thumb });
       if (token === aiToken) aiShowLog(nb, ent);
     } catch (e) {
       console.error(e);
@@ -2153,8 +2497,9 @@
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.7));
     return blobB64(blob);
   }
-  const ASK_PROMPT = 'אלה עמודים ממחברת של סטודנט (כתב יד, שקופיות), ולפעמים גם תמלולים וסיכומים של הקלטות מהשיעור. ' +
-    'ענה בעברית על השאלה שלו, קודם כול לפי מה שיש במחברת, וציין איפה זה מופיע (למשל "עמוד 3" או "הקלטה 1, 12:30"). ' +
+  const ASK_PROMPT = 'למעלה: עמודים ממחברת של סטודנט (כתב יד, שקופיות), ולפעמים גם תמלולים וסיכומים של הקלטות מהשיעור. ' +
+    'אל תתאר ואל תסכם את המחברת. ענה ישירות ובקצרה על השאלה שלו בלבד (היא חוזרת למטה). ' +
+    'אם השאלה כללית ("מה זה", "תסביר את זה"), כנראה הוא מתכוון לעמוד הפתוח. ענה בעברית, קודם כול לפי מה שיש במחברת, וציין איפה זה מופיע (למשל "עמוד 3" או "הקלטה 1, 12:30"). ' +
     'אם אתה מוסיף ידע משלך שלא מופיע במחברת, התחל את החלק הזה ב-"➕ תוספת:". אם התשובה לא במחברת, אמור את זה. ' +
     'בלי LaTeX: נוסחאות בטקסט רגיל עם ², √, ×, ÷. אפשר כותרות קצרות ורשימות.';
   let asking = false;
@@ -2183,9 +2528,9 @@
       }
       const all = txt.join('\n\n');
       let text = null;
-      for (const [maxP, maxT] of [[10, 150000], [5, 60000], [2, 20000]]) {
+      for (const [maxP, maxT] of [[6, 100000], [3, 40000], [2, 15000]]) {
         const pages = near.slice(0, maxP).sort((a, b) => a.i - b.i);
-        const parts = [];
+        const parts = [{ text: 'השאלה של הסטודנט (עליה בלבד צריך לענות): ' + q.trim() + '\nהעמוד הפתוח אצלו עכשיו: עמוד ' + (ci + 1) + '. החומר מהמחברת:' }];
         for (const { pg, i } of pages) {
           if (!jpg.has(pg.id)) jpg.set(pg.id, await pageJpeg(pg));
           parts.push({ text: 'עמוד ' + (i + 1) + ':' });
@@ -2249,13 +2594,14 @@
   function logAi(nb, ent) {
     ent = Object.assign({ id: 'ai:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now() }, ent);
     if (!ent.img) delete ent.img;
+    if (!ent.label) delete ent.label;
     if (nb && lib.notebooks.has(nb.id)) {
       nb.aiLog = [ent].concat(nb.aiLog || []).slice(0, AI_LOG_MAX);
       saveRec('notebooks', nb);
     }
     return ent;
   }
-  const aiLogTitle = (ent) => ent.kind === 'ask' ? 'שאלה: ' + (ent.q || '').slice(0, 60) : 'הסבר';
+  const aiLogTitle = (ent) => ent.kind === 'ask' ? 'שאלה: ' + (ent.q || '').slice(0, 60) : 'הסבר' + (ent.label ? ': ' + ent.label : '');
   function aiShowLog(nb, ent, retry, retryLabel) {
     aiNb = nb;
     aiShow(aiLogTitle(ent), ent.a, null, retry, retryLabel);
@@ -2689,6 +3035,12 @@
     try { stage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     const x = wx(e.clientX), y = wy(e.clientY);
     const erase = settings.tool === 'eraser' || (e.buttons & 32) || (e.pointerType === 'pen' && (e.buttons & 2));
+    if (shapeEdit) { // ידית של הצורה האחרונה: גרירה משנה אותה; נגיעה במקום אחר = הידיות נעלמות
+      const hi = erase ? -1 : shapeHandleHit(x, y);
+      if (hi >= 0) { shapeEdit.drag = { pointerId: e.pointerId, i: hi, st2: null }; return; }
+      dropShapeEdit();
+    }
+    if (settings.tool === 'laser' && !erase) { clearSelection(); laserLive = { pointerId: e.pointerId }; laserAdd(x, y); return; }
     if (sel) {
       const hit = erase ? null : selHit(x, y);
       if (hit) { startSelDrag(e, x, y, hit); return; }
@@ -2705,6 +3057,7 @@
     }
     if (settings.tool === 'lasso') { startLasso(e, x, y); return; }
     if (x < 0 || y < 0 || x > PAGE_W || y > PAGE_H) return; // מחוץ לדף
+    if (settings.tool === 'shape') { startShape(e, x, y); return; }
     startStroke(e, x, y);
   }
 
@@ -2713,8 +3066,16 @@
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     const list = evs.length ? evs : [e];
     if (live && e.pointerId === live.pointerId) {
+      if (live.shaped) return; // כבר הפך לצורה (החזקה): שאר התנועה לא משנה
       for (const ce of list) addLivePoint(wx(ce.clientX), wy(ce.clientY), pressureOf(ce));
       liveDraw(); // בלי חיזוי: הוא גרם לקפיצות בדיו
+      if (settings.holdShape && live.type !== 'hl') holdCheck();
+    } else if (shapeLive && e.pointerId === shapeLive.pointerId) {
+      moveShape(wx(e.clientX), wy(e.clientY));
+    } else if (laserLive && e.pointerId === laserLive.pointerId) {
+      for (const ce of list) laserAdd(wx(ce.clientX), wy(ce.clientY));
+    } else if (shapeEdit && shapeEdit.drag && e.pointerId === shapeEdit.drag.pointerId) {
+      moveShapeHandle(wx(e.clientX), wy(e.clientY));
     } else if (eraseState && e.pointerId === eraseState.pointerId) {
       for (const ce of list) {
         updateEraserRadius(ce);
@@ -2734,6 +3095,9 @@
   function onPenUp(e) {
     if (e.pointerType === 'pen') { penIsDown = false; lastPenAt = performance.now(); }
     if (live && e.pointerId === live.pointerId) finishStroke();
+    else if (shapeLive && e.pointerId === shapeLive.pointerId) endShape();
+    else if (laserLive && e.pointerId === laserLive.pointerId) laserLive = null; // השובל נעלם לבד
+    else if (shapeEdit && shapeEdit.drag && e.pointerId === shapeEdit.drag.pointerId) endShapeHandle();
     else if (eraseState && e.pointerId === eraseState.pointerId) {
       const E = eraseState;
       eraseState = null;
@@ -2782,6 +3146,9 @@
     if (eraseState) onPenUp({ pointerId: eraseState.pointerId, pointerType: 'mouse' });
     if (lassoLive) { lassoLive = null; overlayDirty = true; clearOverlay(); }
     if (selDrag) endSelDrag();
+    if (shapeLive) endShape();
+    if (shapeEdit && shapeEdit.drag) endShapeHandle();
+    laserLive = null;
   }
   window.addEventListener('pagehide', flushLive);
   document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); if (undoPid) saveUndoNow(); } });
@@ -2800,7 +3167,7 @@
 
   // ===================== סרגל =====================
   const sizesEl = $('#sizes'), colorsEl = $('#colors'), palette = $('#palette'), menu = $('#menu');
-  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu') };
+  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu') };
 
   function setTool(t) {
     if (t !== 'lasso') clearSelection();
@@ -2812,7 +3179,7 @@
     updateUI();
   }
   // לחיצה על גודל/צבע כשהכלי הוא מחק או לאסו: חוזרים לעט/מדגש האחרון
-  function useInk() { if (viewOnly) setViewOnly(false); const k = inkTool(); if (settings.tool !== k) setTool(k); return k; }
+  function useInk() { if (viewOnly) setViewOnly(false); const k = inkTool(); if (settings.tool !== k && settings.tool !== 'shape') setTool(k); return k; } // בכלי הצורות: הגודל/הצבע של הצורה
 
   function fillSizes(el, kind, onPick) {
     el.textContent = '';
@@ -3027,10 +3394,21 @@
     $('#imgCrop').classList.toggle('active', !!(sel && sel.crop));
     // תפריט העט
     pops.pen.querySelectorAll('[data-ptype]').forEach((b) => b.classList.toggle('active', b.dataset.ptype === settings.penType));
-    paintSizes(sizesEl, k, inkActive);
+    paintSizes(sizesEl, k, inkActive || settings.tool === 'shape');
     // תפריט המדגש
     pops.hl.querySelectorAll('[data-hmode]').forEach((b) => b.classList.toggle('active', b.dataset.hmode === settings.hl.mode));
+    // תפריט הצורות
+    pops.shape.querySelectorAll('[data-shape]').forEach((b) => b.classList.toggle('active', b.dataset.shape === settings.shape.kind));
+    $('#shapeSnap').checked = settings.shape.snap;
+    $('#holdShape').checked = settings.holdShape;
   }
+  pops.shape.querySelectorAll('[data-shape]').forEach((b) => b.addEventListener('click', () => {
+    settings.shape.kind = b.dataset.shape;
+    saveSettings(); updateUI();
+    pops.shape.hidden = true;
+  }));
+  $('#shapeSnap').addEventListener('change', (e) => { settings.shape.snap = e.target.checked; saveSettings(); });
+  $('#holdShape').addEventListener('change', (e) => { settings.holdShape = e.target.checked; saveSettings(); });
 
   // תפריט העט: סוג, 6 גדלים, וריבוע "נסה כאן"
   pops.pen.querySelectorAll('[data-ptype]').forEach((b) => b.addEventListener('click', () => {
@@ -4400,7 +4778,7 @@
   }
 
   // ----- שחזור: קודם בודקים את כל הקובץ, ורק אז כותבים (בפעולה אחת) -----
-  const STROKE_TYPES = ['felt', 'fountain', 'brush', 'pencil', 'hl'];
+  const STROKE_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil', 'hl'];
   const str = (v, def) => (v === undefined || v === null ? def : String(v)).slice(0, 200);
   // בדיקת הגיבוי ב-Worker (ברקע): קריאת ה-JSON ופענוח כל ה-base64 של PDF ותמונות כבדים, ובמסך הראשי זה תוקע.
   // ה-Worker בודק שה-base64 תקין ומחזיר את הגיבוי בלי התוכן הכבד, וכאן רצה אותה בדיקת מבנה כמו קודם.
@@ -4527,6 +4905,7 @@
           .slice(0, 80).map((x) => {
             const o = { id: str(x.id, 'ai:' + x.t), t: x.t, kind: x.kind, a: x.a };
             if (typeof x.q === 'string') o.q = x.q;
+            if (typeof x.label === 'string' && x.label) o.label = x.label.slice(0, 60);
             if (typeof x.img === 'string' && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(x.img)) o.img = x.img;
             return o;
           });
