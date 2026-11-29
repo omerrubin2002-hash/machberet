@@ -405,9 +405,11 @@
     }
     return p;
   }
-  const BG_KEEP = 10, bgCache = new Map(), bgQueue = [];
+  // תמונת עמוד PDF מלא: עד ~7 מיליון פיקסלים (בערך רזולוציית המסך), עד 6 עמודים בזיכרון.
+  // בזום, החלק שעל המסך מצויר חד בנפרד (bgDetail), אז אין צורך בתמונה ענקית של כל העמוד.
+  const BG_KEEP = 6, bgCache = new Map(), bgQueue = [];
   let bgBusy = false, bgTimer = 0;
-  function bgMaxPx(pg) { return Math.max(64, Math.min(4096, Math.sqrt(12e6 * PAGE_W / pg.bg.h))); }
+  function bgMaxPx(pg) { return Math.max(64, Math.min(4096, Math.sqrt(7e6 * PAGE_W / pg.bg.h))); }
   function bgEntry(pg) {
     const k = pg.bg.file + ':' + pg.bg.n;
     let e = bgCache.get(k);
@@ -438,7 +440,7 @@
   }
   async function bgPump() {
     if (bgBusy || !bgQueue.length) return;
-    if (live || penIsDown) { bgKick(300); return; }
+    if (live || penIsDown || gesture || inertia) { bgKick(300); return; } // לא באמצע כתיבה או גלילה (ציור PDF תוקע)
     bgBusy = true;
     const e = bgQueue.shift();
     try {
