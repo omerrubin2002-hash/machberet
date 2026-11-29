@@ -103,6 +103,7 @@
       finger: ['auto', 'on', 'off'].includes(s.finger) ? s.finger : 'auto',
       penSeen: !!s.penSeen,
       cross: s.cross !== false, // כתיבה בין עמודים בגלילה רציפה
+      ppTitles: s.ppTitles !== false, // רשימת העמודים: כותרת + תקציר ליד כל עמוד (כבוי = רק תמונות, כמו פעם)
       lastInk: s.lastInk === 'hl' ? 'hl' : 'pen',
       penType: PEN_TYPES.includes(s.penType) ? s.penType : 'fountain',
       pens,
@@ -2784,7 +2785,8 @@
       const ln = raw.trim();
       let m;
       if (!ln) { close(); continue; }
-      if ((m = ln.match(/^#{1,6}\s+(.*)$/))) { close(); html += '<h4>' + inl(m[1]) + '</h4>'; }
+      if ((m = ln.match(/^#\s+(.*)$/))) { close(); html += '<h3>' + inl(m[1]) + '</h3>'; } // כותרת ראשית (בראש סיכום)
+      else if ((m = ln.match(/^#{1,6}\s+(.*)$/))) { close(); html += '<h4>' + inl(m[1]) + '</h4>'; }
       else if ((m = ln.match(/^[-*•]\s+(.*)$/))) { if (list !== 'ul') { close(); html += '<ul>'; list = 'ul'; } html += '<li>' + inl(m[1]) + '</li>'; }
       else if ((m = ln.match(/^\d+[.)]\s+(.*)$/))) { if (list !== 'ol') { close(); html += '<ol>'; list = 'ol'; } html += '<li>' + inl(m[1]) + '</li>'; }
       else { close(); html += '<p>' + inl(ln) + '</p>'; }
@@ -3666,6 +3668,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (!$('#textDlg').hidden || !$('#triDlg').hidden) return; // הקלדה בחלון
+    if (!$('#pgDlg').hidden) { if (e.key === 'Escape') { $('#pgDlg').hidden = true; } return; }
     if (!dlg.hidden || !library.hidden) {
       if (e.key === 'Escape') { if (!dlg.hidden) closeDialog(null); else closeLibrary(); }
       return;
@@ -4465,13 +4468,17 @@
   let ppToken = 0;
   function renderPagesPanel() {
     if (!curNb) return;
-    const tok = ++ppToken, jobs = [];
+    const tok = ++ppToken, jobs = [], titles = settings.ppTitles;
     $('#ppTitle').textContent = curNb.name;
+    pagesPanel.classList.toggle('titles', titles);
+    $('#ppTitles').textContent = titles ? 'הסתרת כותרות' : 'כותרות';
     ppList.textContent = '';
     let curEl = null;
     curNb.pages.forEach((pg, i) => {
       const it = document.createElement('div');
       it.className = 'pp-item' + (pg.id === curPage ? ' cur' : '');
+      const th = document.createElement('div');
+      th.className = 'pp-thumb';
       const img = document.createElement('img');
       img.alt = '';
       const u = thumbUrls.get(pg.id);
@@ -4489,7 +4496,19 @@
       star.textContent = pg.fav ? '★' : '☆';
       star.setAttribute('aria-label', 'עמוד מועדף');
       star.addEventListener('click', (e) => { e.stopPropagation(); pg.fav = !pg.fav; saveRec('notebooks', curNb); renderPagesPanel(); toast(pg.fav ? 'נוסף למועדפים ★' : 'הוסר מהמועדפים'); });
-      it.append(img, num, kb, star);
+      th.append(img, num, kb, star);
+      it.appendChild(th);
+      if (titles) { // כותרת + תקציר. הקשה = עריכה
+        const tx = document.createElement('button');
+        tx.className = 'pp-text';
+        const t1 = document.createElement('span');
+        t1.className = 'pp-t' + (pg.title ? '' : ' empty');
+        t1.textContent = pg.title || '+ כותרת';
+        tx.appendChild(t1);
+        if (pg.note) { const t2 = document.createElement('span'); t2.className = 'pp-n'; t2.textContent = pg.note; tx.appendChild(t2); }
+        tx.addEventListener('click', (e) => { e.stopPropagation(); editPageTitle(pg); });
+        it.appendChild(tx);
+      }
       it.addEventListener('click', () => { if (pg.id !== curPage) openPage(curNb.id, pg.id); });
       ppList.appendChild(it);
       if (pg.id === curPage) curEl = it;
@@ -4504,6 +4523,35 @@
     if (wasHidden && curNb) { pagesPanel.hidden = false; renderPagesPanel(); }
   });
   $('#ppClose').addEventListener('click', () => { pagesPanel.hidden = true; });
+  $('#ppTitles').addEventListener('click', () => { settings.ppTitles = !settings.ppTitles; saveSettings(); renderPagesPanel(); });
+  // כותרת ותקציר לעמוד (pg.title, pg.note): נשמרים במחברת, בגיבוי ובשכפול
+  const pgDlg = $('#pgDlg'), pgTitleIn = $('#pgTitleIn'), pgNoteIn = $('#pgNoteIn');
+  let pgEdit = null;
+  function editPageTitle(pg) {
+    if (!curNb) return;
+    pgEdit = { nb: curNb, pg };
+    $('#pgDlgTitle').textContent = 'עמוד ' + (curNb.pages.indexOf(pg) + 1);
+    pgTitleIn.value = pg.title || '';
+    pgNoteIn.value = pg.note || '';
+    pgDlg.hidden = false;
+    setTimeout(() => pgTitleIn.focus(), 50);
+  }
+  function closePgDlg() { pgDlg.hidden = true; pgEdit = null; }
+  function savePgDlg() {
+    if (!pgEdit) return;
+    const { nb, pg } = pgEdit, t = pgTitleIn.value.trim().slice(0, 80), n = pgNoteIn.value.trim().slice(0, 400);
+    if (t) pg.title = t; else delete pg.title;
+    if (n) pg.note = n; else delete pg.note;
+    nb.updated = Date.now();
+    saveRec('notebooks', nb);
+    closePgDlg();
+    if (!pagesPanel.hidden) renderPagesPanel();
+  }
+  $('#pgOk').addEventListener('click', savePgDlg);
+  $('#pgCancel').addEventListener('click', closePgDlg);
+  pgDlg.addEventListener('pointerdown', (e) => { if (e.target === pgDlg) closePgDlg(); });
+  pgTitleIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); pgNoteIn.focus(); } });
+  pgNoteIn.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); savePgDlg(); } });
   $('#ppAdd').addEventListener('click', () => addPage(curNb.pages.length));
 
   function addPage(at) {
@@ -5246,6 +5294,8 @@
     for (const pg of nb.pages) {
       const np = { id: uid(), type: pg.type };
       if (pg.gs) np.gs = pg.gs;
+      if (pg.title) np.title = pg.title;
+      if (pg.note) np.note = pg.note;
       if (pg.grow) np.grow = true;
       if (pg.inf) np.inf = true;
       if (pg.w) np.w = pg.w;
@@ -5494,6 +5544,8 @@
         if (!p || typeof p.id !== 'string' || !p.id) return null;
         const np = { id: p.id, type: PAPER_TYPES.includes(p.type) ? p.type : 'grid' };
         if (p.fav) np.fav = true;
+        if (typeof p.title === 'string' && p.title.trim()) np.title = p.title.trim().slice(0, 80);
+        if (typeof p.note === 'string' && p.note.trim()) np.note = p.note.trim().slice(0, 400);
         if (p.grow) np.grow = true;
         if (validGs(p.gs)) np.gs = +p.gs;
         // עמוד PDF: הפניה לקובץ (שנמצא בגיבוי, או כבר כאן)
@@ -5523,7 +5575,9 @@
             if (m.tr && Array.isArray(m.tr.segs)) { // תמלול
               const segs = m.tr.segs.filter((s) => Array.isArray(s) && fin(s[0]) && typeof s[1] === 'string').map((s) => [s[0], s[1]]);
               if (segs.length) o.tr = { segs, model: str(m.tr.model, ''), at: +m.tr.at || 0 };
+              if (o.tr && typeof m.tr.title === 'string' && m.tr.title.trim()) o.tr.title = m.tr.title.trim().slice(0, 120);
             }
+            if (typeof m.title === 'string' && m.title.trim()) o.title = m.title.trim().slice(0, 120); // כותרת ההקלטה (מהסיכום)
             if (m.sum && typeof m.sum === 'object') { // סיכומים
               const sm = {};
               if (typeof m.sum.a === 'string' && m.sum.a) sm.a = m.sum.a;
@@ -5605,7 +5659,7 @@
       // הקלטות: מה שבגיבוי + מה שהוקלט כאן ולא נמצא בגיבוי
       const oldRecs = old && old.recs || [];
       // תמלול/סיכום שנעשה כאן ולא נמצא בגיבוי: נשאר
-      for (const m of nb.recs || []) { const q = oldRecs.find((x) => x.id === m.id); if (q) { if (!m.tr && q.tr) m.tr = q.tr; if (!m.sum && q.sum) m.sum = q.sum; if (q.trq && !m.tr) m.trq = 1; } }
+      for (const m of nb.recs || []) { const q = oldRecs.find((x) => x.id === m.id); if (q) { if (!m.tr && q.tr) m.tr = q.tr; if (!m.sum && q.sum) m.sum = q.sum; if (!m.title && q.title) m.title = q.title; if (q.trq && !m.tr) m.trq = 1; } }
       const recs = (nb.recs || []).concat(oldRecs.filter((m) => !(nb.recs || []).some((q) => q.id === m.id)));
       if (recs.length) o.recs = recs; else delete o.recs;
       return o;
@@ -6666,7 +6720,7 @@
     }
     if (!colorEdit.hidden && !colorEdit.contains(t)) colorEdit.hidden = true;
     if (!ctxMenu.hidden && !ctxMenu.contains(t)) ctxMenu.hidden = true;
-    if (!pagesPanel.hidden && !pagesPanel.contains(t) && !t.closest('#pagesBtn') && !t.closest('#dlg')) pagesPanel.hidden = true;
+    if (!pagesPanel.hidden && !pagesPanel.contains(t) && !t.closest('#pagesBtn') && !t.closest('#dlg') && !t.closest('#pgDlg')) pagesPanel.hidden = true;
   });
   menu.addEventListener('click', async (e) => {
     const btn = e.target.closest('button');
@@ -6775,25 +6829,41 @@
     } catch (err) { console.error(err); }
   }
 
+  // השהיה: החלק הנוכחי נסגר ונשמר (המיקרופון משתחרר). "המשך" = חלק חדש באותה הקלטה (אותו grp),
+  // כך שכל חלק שומר start/dur אמיתיים, והקשה על כתב מנגנת בדיוק מהרגע הנכון גם אחרי השהיות.
+  let recPaused = null; // { nb, grp, part, mime, total }
+  const recPauseBtn = $('#recPause');
+  // הזמן שהוקלט בכל ההקלטה (כל החלקים, בלי ההשהיות)
+  function grpMs(nb, grp, live) {
+    let t = 0;
+    for (const m of nb.recs || []) if ((m.grp || m.id) === grp && m !== live) t += m.dur || 0;
+    return t + (live ? Date.now() - live.start : 0);
+  }
   function updateRecUI() {
-    const on = !!recorder;
+    const on = !!recorder, paused = !on && !!recPaused;
     recBtn.classList.toggle('rec-on', on);
+    recBtn.classList.toggle('rec-paused', paused);
     recBtn.disabled = recBusy;
-    recBtn.title = on ? 'עצירת ההקלטה' : 'הקלטה';
-    recTime.textContent = on ? fmtTime((Date.now() - recorder.grpStart) / 1000) : '';
+    recBtn.title = on ? 'עצירת ההקלטה' : paused ? 'סיום ההקלטה (מושהית)' : 'הקלטה';
+    recTime.textContent = on ? fmtTime(grpMs(recorder.nb, recorder.meta.grp, recorder.meta) / 1000) : paused ? fmtTime(recPaused.total / 1000) : '';
+    recPauseBtn.hidden = !on && !paused;
+    recPauseBtn.disabled = recBusy;
+    recPauseBtn.classList.toggle('paused', paused);
+    recPauseBtn.title = paused ? 'המשך ההקלטה' : 'השהיית ההקלטה';
+    recPauseBtn.setAttribute('aria-label', recPauseBtn.title);
   }
   // הקלטה ארוכה מתחלקת לחלקים של 15 דקות (לתמלול בקטעים). כל החלקים באותה קבוצה (grp), part = מספר החלק.
   // החלק החדש מתחיל לפני שהקודם נעצר, על אותו מיקרופון, כך שאין רגע שלא הוקלט.
   const REC_PART_MS = 15 * 60e3;
   let recTimer = 0;
-  function makePart(stream, nb, mime, grp, part, grpStart) {
+  function makePart(stream, nb, mime, grp, part) {
     let mr = null;
     try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, mime ? { mimeType: mime } : {})); }
     catch (e) { try { mr = new MediaRecorder(stream); } catch (e2) { mr = null; } }
     if (!mr) return null;
     const meta = { id: 'rec:' + uid(), start: Date.now(), dur: 0, mime: mr.mimeType || mime || 'audio/webm', part };
     meta.grp = grp || meta.id;
-    const R = { mr, stream, nb, meta, mime, seq: 0, done: false, final: false, grpStart: grpStart || 0 };
+    const R = { mr, stream, nb, meta, mime, seq: 0, done: false, final: false, pausing: false };
     mr.ondataavailable = (e) => {
       if (!e.data || !e.data.size) return;
       const id = partPrefix(meta.id) + String(R.seq++).padStart(6, '0'), blob = e.data;
@@ -6804,12 +6874,11 @@
     mr.onstop = () => finishPart(R);
     mr.onerror = (e) => {
       console.error(e);
-      if (recorder === R) R.final = true; // תקלה בחלק הפעיל: עוצרים את כל ההקלטה (מה שהוקלט נשמר)
+      if (recorder === R) { R.final = true; R.pausing = true; } // תקלה בחלק הפעיל: משהים (מה שהוקלט נשמר, אפשר להמשיך)
       try { if (mr.state !== 'inactive') mr.stop(); else finishPart(R); } catch (er) { finishPart(R); }
     };
     try { mr.start(REC_SLICE); } catch (err) { console.error(err); return null; }
     meta.start = Date.now();
-    if (!R.grpStart) R.grpStart = meta.start;
     nb.recs = (nb.recs || []).concat([meta]);
     saveRec('notebooks', nb);
     return R;
@@ -6817,7 +6886,7 @@
   function recTick() {
     const R = recorder;
     if (R && !recBusy && Date.now() - R.meta.start >= REC_PART_MS) {
-      const nw = makePart(R.stream, R.nb, R.mime, R.meta.grp, (R.meta.part || 1) + 1, R.grpStart);
+      const nw = makePart(R.stream, R.nb, R.mime, R.meta.grp, (R.meta.part || 1) + 1);
       if (nw) { // אם החלק החדש לא התחיל, ממשיכים בחלק הנוכחי
         recorder = nw;
         try { R.mr.stop(); } catch (e) { finishPart(R); }
@@ -6828,8 +6897,11 @@
   async function keepAwake() {
     try { if (recorder && navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* ignore */ }
   }
-  async function startRec() {
+  // resume = המשך של הקלטה מושהית (חלק חדש באותה קבוצה, באותה מחברת)
+  async function startRec(resume) {
     if (recorder || recBusy || !curNb) return;
+    const P = resume ? recPaused : null;
+    if (resume && !P) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { info('המכשיר הזה לא תומך בהקלטה.'); return; }
     recBusy = true; updateRecUI();
     let stream = null;
@@ -6842,8 +6914,8 @@
       return;
     }
     const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
-    const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
-    const R = makePart(stream, curNb, mime, null, 1, 0);
+    const mime = P ? P.mime : types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+    const R = P ? makePart(stream, P.nb, P.mime, P.grp, P.part + 1) : makePart(stream, curNb, mime, null, 1);
     if (!R) {
       stream.getTracks().forEach((t) => t.stop());
       recBusy = false; updateRecUI();
@@ -6851,47 +6923,96 @@
       return;
     }
     recorder = R;
+    recPaused = null;
     recBusy = false;
     clearInterval(recTimer);
     recTimer = setInterval(recTick, 1000);
     updateRecUI();
     keepAwake();
-    toast('מקליט… אפשר לכתוב במקביל');
+    recGuard();
+    toast(P ? 'ממשיך להקליט… (אותה הקלטה)' : 'מקליט… אפשר לכתוב במקביל');
   }
-  function stopRec() {
+  // final = סוף ההקלטה; pause = השהיה (אפשר להמשיך)
+  function stopRec(pause) {
     const R = recorder;
     if (!R || recBusy) return;
     R.final = true;
+    R.pausing = !!pause;
     recBusy = true; updateRecUI();
     try { R.mr.stop(); } catch (e) { finishPart(R); }
   }
+  async function togglePause() {
+    if (recorder) { stopRec(true); return; }
+    if (!recPaused || recBusy) return;
+    if (recPaused.nb !== curNb) { // ההקלטה המושהית במחברת אחרת: הקשה על הכתב כאן לא תמצא אותה
+      if (!await dialog({ title: 'ההקלטה המושהית שמורה במחברת "' + recPaused.nb.name + '".\nלסיים אותה ולהתחיל הקלטה חדשה כאן?', ok: 'הקלטה חדשה' })) return;
+      recPaused = null;
+      startRec();
+      return;
+    }
+    startRec(true);
+  }
+  recPauseBtn.addEventListener('click', togglePause);
+  // חזרה (כפתור אחורה באנדרואיד) בזמן הקלטה: לא יוצאים מהאפליקציה, אלא משהים ושומרים. חזרה נוספת = יציאה רגילה
+  let recHist = false;
+  function recGuard() {
+    if (recHist) return;
+    try { history.pushState({ rec: 1 }, '', location.href); recHist = true; } catch (e) { /* ignore */ }
+  }
+  window.addEventListener('popstate', () => {
+    if (!recHist) return;
+    recHist = false;
+    if (recorder) { stopRec(true); toast('ההקלטה הושהתה ונשמרה ✓ (חזרה שוב = יציאה מהאפליקציה)'); }
+  });
   // חלק נגמר: מאחדים את הקול שלו. ואם זה הסוף (עצירה / תקלה): משחררים את המיקרופון
   async function finishPart(R) {
     if (R.done) return;
     R.done = true;
     const last = R.final || recorder === R;
+    // נעצר בלי שביקשנו (המערכת סגרה את המיקרופון, תקלה): נשמר כהשהיה, כדי שאפשר יהיה להמשיך את אותה הקלטה
+    const pause = last && (R.pausing || !R.final);
+    R.meta.dur = Math.max(R.meta.dur, Date.now() - R.meta.start);
     if (last) {
       clearInterval(recTimer); recTimer = 0;
       R.stream.getTracks().forEach((t) => t.stop());
       if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
       if (recorder === R) recorder = null;
+      recPaused = pause ? { nb: R.nb, grp: R.meta.grp, part: R.meta.part || 1, mime: R.mime, total: grpMs(R.nb, R.meta.grp, null) } : null;
+      if (recHist) { recHist = false; try { history.back(); } catch (e) { /* ignore */ } }
     }
-    R.meta.dur = Math.max(R.meta.dur, Date.now() - R.meta.start);
     R.nb.updated = Date.now();
     saveRec('notebooks', R.nb);
     try { await persist(() => mergeRec(R.meta.id)); } catch (err) { console.error(err); } // נכשל: החלקים נשארים ומאוחדים בפתיחה הבאה
     if (!last) return;
     recBusy = false;
     updateRecUI();
-    toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע');
+    if (pause) { if (R.pausing) toast('ההקלטה הושהתה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); else toast('ההקלטה נעצרה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); }
+    else toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע');
   }
-  recBtn.addEventListener('click', () => { if (recorder) stopRec(); else startRec(); });
+  recBtn.addEventListener('click', () => {
+    if (recorder) stopRec();
+    else if (recPaused) { recPaused = null; updateRecUI(); toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע'); }
+    else startRec();
+  });
+  // יציאה מהאפליקציה (מסך הבית, החלפת אפליקציה, סגירה): ההקלטה ממשיכה ברקע אם המערכת מאפשרת,
+  // אבל כל מה שהוקלט נשמר מיד (גם האורך), כך שגם אם המערכת סוגרת את האפליקציה שום דבר לא הולך לאיבוד
+  function recFlush() {
+    const R = recorder;
+    if (!R) return;
+    try { if (R.mr.state === 'recording') R.mr.requestData(); } catch (e) { /* ignore */ }
+    R.meta.dur = Math.max(R.meta.dur, Date.now() - R.meta.start);
+    saveRec('notebooks', R.nb);
+  }
   document.addEventListener('visibilitychange', () => {
     if (!recorder) return;
-    if (document.hidden) { try { recorder.mr.requestData(); } catch (e) { /* ignore */ } } // שומרים מיד את מה שהוקלט
-    else { keepAwake(); updateRecUI(); }
+    if (document.hidden) recFlush();
+    else {
+      keepAwake();
+      if (recorder.mr.state === 'inactive') finishPart(recorder); // נעצר ברקע: נשמר כהשהיה
+      updateRecUI();
+    }
   });
-  window.addEventListener('pagehide', () => { if (recorder) { try { recorder.mr.requestData(); } catch (e) { /* ignore */ } } });
+  window.addEventListener('pagehide', recFlush);
 
   // ----- ניגון -----
   const recAt = (nb, t) => (nb.recs || []).find((m) => t >= m.start - 1000 && t <= m.start + m.dur + 3000);
@@ -6991,7 +7112,8 @@
   }
   const recLabel = (nb, m) => {
     const d = new Date(m.start), p = (n) => String(n).padStart(2, '0');
-    return recName(nb, m) + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
+    const g = recGroups(nb).find((x) => x.includes(m)), t = g && g[0] === m ? grpTopic(g) : ''; // הכותרת רק בשורה של החלק הראשון
+    return recName(nb, m) + (t ? ' · ' + t : '') + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
   };
   // חלק נגמר: ממשיכים לבד לחלק הבא של אותה הקלטה
   audio.addEventListener('ended', () => {
@@ -7108,8 +7230,25 @@
   const TR_PROMPT = 'זו הקלטה מהרצאה או משיעור (בעיקר בעברית, לפעמים מונחים באנגלית). ' +
     'תמלל אותה מילה במילה, בשפה שבה דיברו, בלי לתרגם, בלי לסכם ובלי להוסיף הערות. ' +
     'חלק לקטעים קצרים (משפט עד כמה משפטים, בערך כל 10 עד 40 שניות). לכל קטע: time = זמן ההתחלה מתחילת הקובץ בפורמט MM:SS, ' +
-    'ו-text = מה שנאמר. מילה שלא ברורה: [לא ברור]. שקט ארוך או רעש: לדלג. נוסחאות: בטקסט רגיל (², √, ×), בלי LaTeX.';
-  const TR_SCHEMA = { type: 'ARRAY', items: { type: 'OBJECT', properties: { time: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['time', 'text'] } };
+    'ו-text = מה שנאמר. מילה שלא ברורה: [לא ברור]. שקט ארוך או רעש: לדלג. נוסחאות: בטקסט רגיל (², √, ×), בלי LaTeX. ' +
+    'בנוסף, title = כותרת קצרה בעברית (2 עד 8 מילים) לנושא ההקלטה. אם יש כמה נושאים, כותרת שמסכמת אותם, למשל "נושא א · נושא ב".';
+  const TR_SCHEMA = { type: 'OBJECT', properties: {
+    title: { type: 'STRING' },
+    segs: { type: 'ARRAY', items: { type: 'OBJECT', properties: { time: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['time', 'text'] } },
+  }, required: ['title', 'segs'] };
+  const cleanTitle = (s) => String(s || '').replace(/[#*"״]+/g, '').replace(/^\s*(כותרת|נושא)\s*:\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  // כותרת ההקלטה: נקבעה מהסיכום (g[0].title), או מהתמלול של כל חלק (חלקים עם נושאים שונים: "א · ב")
+  function grpTopic(g) {
+    if (g[0].title) return g[0].title;
+    const ts = [];
+    for (const m of g) { const t = m.tr && m.tr.title; if (t && !ts.includes(t)) ts.push(t); }
+    return ts.slice(0, 3).join(' · ');
+  }
+  // שורה ראשונה של סיכום: "# כותרת"
+  function sumHead(text) {
+    const m = String(text || '').match(/^\s*#{1,3}\s+(.+)/);
+    return m ? cleanTitle(m[1]) : '';
+  }
   const SUM_A = 'זה תמלול של הרצאה (עם זמנים). כתוב סיכום מסודר בעברית, רק על בסיס מה שנאמר בתמלול. ' +
     'אל תוסיף מידע, הסברים או דוגמאות שלא מופיעים בו. אם משהו בתמלול לא ברור, כתוב שהוא לא ברור. ' +
     'מבנה: כותרות קצרות לפי נושאים (לפי סדר ההרצאה, עם הזמן שבו הנושא מתחיל, למשל "(12:30)"), ומתחת לכל אחת נקודות. בסוף: "נקודות חשובות" (3-6). בלי LaTeX.';
@@ -7130,6 +7269,8 @@
   function trSegs(raw, dur) {
     let arr = null;
     try { arr = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (e) { arr = null; }
+    let title = '';
+    if (arr && !Array.isArray(arr) && typeof arr === 'object') { title = cleanTitle(arr.title); arr = Array.isArray(arr.segs) ? arr.segs : null; }
     if (!Array.isArray(arr)) { // לא JSON: שורות בצורה [12:30] טקסט
       arr = raw.split('\n').map((ln) => { const m = ln.match(/^\s*\[?\(?(\d{1,2}(?::\d{2}){1,2})\)?\]?\s*[-–:]?\s*(.+)$/); return m ? { time: m[1], text: m[2] } : (ln.trim() ? { time: '', text: ln.trim() } : null); }).filter(Boolean);
     }
@@ -7143,6 +7284,7 @@
       last = s;
       segs.push([s, o.text.trim().slice(0, 4000)]);
     }
+    segs.title = title;
     return segs;
   }
   function trFind() { // החלק הבא בתור
@@ -7180,7 +7322,8 @@
       }, 345000);
       const segs = trSegs(text, m.dur / 1000);
       if (!segs.length) throw aiErr('empty');
-      m.tr = { segs, model: aiModel(), at: Date.now() };
+      m.tr = { segs: segs.slice(), model: aiModel(), at: Date.now() };
+      if (segs.title) m.tr.title = segs.title;
       delete m.trq;
       nb.updated = Date.now();
       saveRec('notebooks', nb);
@@ -7254,7 +7397,7 @@
     const g = trView.grp.filter((m) => (nb.recs || []).includes(m));
     if (!g.length) { closeTr(); return; }
     trView.grp = g;
-    $('#trTitle').textContent = 'תמלול · ' + recName(nb, g[0]).replace(/ · חלק.*$/, '');
+    $('#trTitle').textContent = 'תמלול · ' + recDisp(nb, g);
     trBody.textContent = '';
     const t0 = g[0].start;
     g.forEach((m, i) => {
@@ -7336,6 +7479,7 @@
     'חבר אותן לסיכום אחד: לפי נושאים ולא לפי הקלטות, חבר בין דברים שקשורים זה לזה גם אם נאמרו בהקלטות שונות, ' +
     'וציין ליד כל נושא מאיפה הוא (למשל "הקלטה 2, 12:30"). אם יש סתירה בין הקלטות, ציין אותה. ';
   const SUM_TITLE = { a: 'סיכום (רק מההרצאה)', b: 'סיכום מורחב (עם תוספות של Gemini)' };
+  const SUM_HEAD = ' השורה הראשונה של התשובה: "# " ואחריה כותרת קצרה (2 עד 8 מילים) שמסכמת את התוכן. אם יש כמה נושאים, כותרת שמסכמת אותם, למשל "נושא א · נושא ב".';
   let summing = false;
   // items = [{ nb, g }] (אפשר ממחברות שונות). סיכום משותף נשמר במחברת של ההקלטה הראשונה
   async function summarizeItems(items, kind, fresh) {
@@ -7350,7 +7494,7 @@
         if (f) { store = f; holder = n; break; }
       }
     } else store = groups[0][0].sum;
-    const title = (multi ? groups.length + ' הקלטות · ' : grpTitle(nb, groups[0]) + ' · ') + SUM_TITLE[kind];
+    const title = (multi ? groups.length + ' הקלטות · ' : recDisp(nb, groups[0]) + ' · ') + SUM_TITLE[kind];
     const again = () => summarizeItems(items, kind, true);
     aiNb = nb;
     if (!fresh && store && store[kind]) { aiShow(title, store[kind], null, again, 'סיכום מחדש'); return; }
@@ -7361,12 +7505,15 @@
       const body = multi
         ? items.map((x) => '=== ' + (cross ? x.nb.name + ' · ' : '') + grpTitle(x.nb, x.g) + ' (' + dayText(x.g[0].start) + ') ===\n' + trText(x.g)).join('\n\n')
         : trText(groups[0]);
-      const prompt = (multi ? SUM_MULTI : '') + (kind === 'a' ? SUM_A : SUM_B) + '\n\n' + (multi ? 'התמלולים:\n' : 'התמלול:\n') + body;
+      const prompt = (multi ? SUM_MULTI : '') + (kind === 'a' ? SUM_A : SUM_B) + SUM_HEAD + '\n\n' + (multi ? 'התמלולים:\n' : 'התמלול:\n') + body;
       const text = await gemini({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }, 300000);
       if (multi) {
         if (!store) { store = { ids }; holder.msum = (holder.msum || []).concat([store]); }
         store[kind] = text;
-      } else groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
+      } else {
+        groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
+        if (!grpTopic(groups[0]) && sumHead(text)) groups[0][0].title = sumHead(text); // הקלטה בלי כותרת (תומללה לפני שהייתה כותרת)
+      }
       holder.updated = Date.now();
       saveRec('notebooks', holder);
       if (token === aiToken) aiShow(title, text, null, again, 'סיכום מחדש');
@@ -7378,6 +7525,7 @@
   $('#trSumA').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'a'); });
   $('#trSumB').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'b'); });
   const grpTitle = (nb, g) => recName(nb, g[0]).replace(/ · חלק.*$/, '');
+  const recDisp = (nb, g) => { const t = grpTopic(g); return grpTitle(nb, g) + (t ? ' · ' + t : ''); };
   // מספר ההקלטה במחברת שלה ("2"), ועם שם המחברת אם היא לא המחברת של השורה ("פיזיקה 3")
   function recShort(id, here) {
     for (const n of lib.notebooks.values()) {
@@ -7442,7 +7590,7 @@
     const byFolder = new Map();
     for (const x of items) {
       let sn = null;
-      if (ql) { sn = hits(x); if (!sn.length && !x.nb.name.toLowerCase().includes(ql)) continue; }
+      if (ql) { sn = hits(x); if (!sn.length && !x.nb.name.toLowerCase().includes(ql) && !grpTopic(x.g).toLowerCase().includes(ql)) continue; }
       x.snip = sn;
       const fk = x.nb.parent && lib.folders.has(x.nb.parent) ? x.nb.parent : '';
       if (!byFolder.has(fk)) byFolder.set(fk, new Map());
@@ -7477,6 +7625,8 @@
           info2.className = 'lrec-info';
           const d = new Date(first.start), p2 = (v) => String(v).padStart(2, '0');
           const dur = g.reduce((a, m) => a + m.dur, 0) / 1000;
+          const topic = grpTopic(g);
+          if (topic) { const t0 = document.createElement('span'); t0.className = 'lrec-title'; t0.textContent = topic; info2.appendChild(t0); }
           const t1 = document.createElement('span');
           t1.textContent = grpTitle(nb, g) + ' · ' + dayText(first.start) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ' · ' + fmtTime(dur);
           const t2 = document.createElement('span');
@@ -7642,14 +7792,15 @@
     const out = [], mine = new Set((nb.recs || []).map((m) => m.id));
     for (const g of recGroups(nb)) {
       const s = g[0].sum;
-      if (s && s.a) out.push({ title: grpTitle(nb, g) + ' · ' + SUM_TITLE.a, text: s.a });
-      if (s && s.b) out.push({ title: grpTitle(nb, g) + ' · ' + SUM_TITLE.b, text: s.b });
+      if (s && s.a) out.push({ title: recDisp(nb, g) + ' · ' + SUM_TITLE.a, text: s.a });
+      if (s && s.b) out.push({ title: recDisp(nb, g) + ' · ' + SUM_TITLE.b, text: s.b });
     }
     for (const n of lib.notebooks.values()) for (const x of n.msum || []) {
       if (!x || !Array.isArray(x.ids) || !x.ids.some((id) => mine.has(id))) continue;
       const lbl = 'סיכום משותף (' + x.ids.length + ' הקלטות)';
-      if (x.a) out.push({ title: lbl + ' · רק מההרצאות', text: x.a });
-      if (x.b) out.push({ title: lbl + ' · מורחב', text: x.b });
+      const ha = sumHead(x.a), hb = sumHead(x.b);
+      if (x.a) out.push({ title: lbl + (ha ? ' · ' + ha : '') + ' · רק מההרצאות', text: x.a });
+      if (x.b) out.push({ title: lbl + (hb ? ' · ' + hb : '') + ' · מורחב', text: x.b });
     }
     return out;
   }
