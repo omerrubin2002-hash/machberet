@@ -3500,11 +3500,12 @@
     return { last, days, warn: changed && days >= 5 };
   }
   function renderSide() {
-    const on = libQuery ? '' : libView;
+    const on = libQuery && libView !== 'recs' ? '' : libView;
     library.querySelectorAll('.lib-side > .nav, .side-bottom .nav').forEach((b) => b.classList.toggle('on', b.dataset.view === on));
     const tr = trashItems();
     $('#cntAll').textContent = aliveNbs().length;
     $('#cntFav').textContent = favPages().length || '';
+    $('#cntRecs').textContent = allRecItems().length || '';
     $('#cntTrash').textContent = tr.n || '';
     $('#cntRoot').textContent = '';
     const tree = $('#sideTree');
@@ -3616,7 +3617,11 @@
       if (cr.childNodes.length) { const s = document.createElement('span'); s.className = 'sep'; s.textContent = '›'; cr.appendChild(s); }
       const b = document.createElement('button'); b.textContent = label; b.addEventListener('click', fn); cr.appendChild(b);
     };
-    if (libQuery) { title = 'חיפוש'; sub = '"' + libQuery + '"'; }
+    if (libView === 'recs') {
+      title = 'הקלטות';
+      const its = allRecItems(), tn = its.filter((x) => x.g.every((m) => m.tr)).length;
+      sub = (its.length === 1 ? 'הקלטה אחת' : its.length + ' הקלטות') + (tn ? ' · ' + tn + ' מתומללות' : '') + (libQuery ? ' · חיפוש "' + libQuery + '"' : '');
+    } else if (libQuery) { title = 'חיפוש'; sub = '"' + libQuery + '"'; }
     else if (libView === 'folder') {
       const f = lib.folders.get(libFolder);
       crumb('ספרייה', () => go('root'));
@@ -3635,6 +3640,9 @@
     $('#libTitle').textContent = title;
     $('#libSub').textContent = sub;
     $('#libTools').hidden = ['fav', 'trash', 'settings'].includes(libView) && !libQuery;
+    const rv = libView === 'recs';
+    $('#libSort').style.display = rv ? 'none' : ''; $('#libAdd').style.display = rv ? 'none' : '';
+    libSearch.placeholder = rv ? 'חיפוש בתמלולים' : 'חיפוש מחברות ותיקיות';
     $('#sortLabel').textContent = SORTS[settings.libSort];
   }
   libSearch.addEventListener('input', () => { libQuery = libSearch.value.trim(); renderLibrary(); });
@@ -3740,7 +3748,8 @@
     renderSide();
     renderHead();
     libBody.textContent = '';
-    if (libQuery) {
+    if (libView === 'recs') renderRecsView(libQuery);
+    else if (libQuery) {
       const q = libQuery.toLowerCase();
       const fs = sortItems(aliveFolders().filter((f) => f.name.toLowerCase().includes(q)), true);
       const ns = sortItems(aliveNbs().filter((n) => n.name.toLowerCase().includes(q)), false);
@@ -5847,13 +5856,22 @@
   function trRefresh(nb) {
     if (trView && trView.nb === nb) renderTr();
     if (recDlgNb === nb && !recDlg.hidden) renderRecList();
+    if (!library.hidden && libView === 'recs') renderLibrary();
   }
 
   // ----- חלון התמלול (#trDlg) -----
   const trDlg = $('#trDlg'), trBody = $('#trBody');
   let trView = null; // { nb, grp: [metas] }
   const grpOf = (nb, m) => recGroups(nb).find((g) => g.includes(m)) || [m];
-  async function transcribeOpen(nb, m) {
+  // ניגון מתוך הספרייה: פותחים את המחברת ואז מנגנים
+  async function playInNb(nb, m, sec) {
+    if (!library.hidden) {
+      closeLibrary();
+      if (nb !== curNb) { try { await openPage(nb.id, nb.last); } catch (e) { console.error(e); } }
+    }
+    openPlayer(nb, m, sec, true);
+  }
+  async function transcribeOpen(nb, m, q) {
     const g = grpOf(nb, m);
     if (g.some(isLive)) { toast('ההקלטה עדיין פעילה. עצור אותה כדי לתמלל.'); return; }
     const need = g.filter((x) => !x.tr);
@@ -5867,9 +5885,11 @@
       trSchedule(50);
     }
     closeRecList();
-    trView = { nb, grp: g };
+    trView = { nb, grp: g, q: (q || '').toLowerCase() };
     renderTr();
     trDlg.hidden = false;
+    const hit = trBody.querySelector('.tr-seg.hit');
+    if (hit) hit.scrollIntoView({ block: 'center' }); else trBody.scrollTop = 0;
   }
   function trText(g) { // כל התמלול כטקסט, עם זמן מתחילת ההקלטה
     const t0 = g[0].start, lines = [];
@@ -5892,12 +5912,12 @@
       if (m.tr) {
         m.tr.segs.forEach(([s, t], si) => {
           const row = document.createElement('div');
-          row.className = 'tr-seg';
+          row.className = 'tr-seg' + (trView.q && t.toLowerCase().includes(trView.q) ? ' hit' : '');
           const b = document.createElement('button');
           b.className = 'tr-time';
           b.textContent = fmtMs(off + s);
           b.title = 'ניגון מכאן (סוגר את החלון)';
-          b.addEventListener('click', () => { closeTr(); openPlayer(nb, m, Math.max(0, s - 1), true); });
+          b.addEventListener('click', () => { closeTr(); playInNb(nb, m, Math.max(0, s - 1)); });
           const spk = document.createElement('button');
           spk.className = 'tr-spk';
           spk.dataset.k = m.id + '|' + si;
@@ -5966,53 +5986,157 @@
     'וציין ליד כל נושא מאיפה הוא (למשל "הקלטה 2, 12:30"). אם יש סתירה בין הקלטות, ציין אותה. ';
   const SUM_TITLE = { a: 'סיכום (רק מההרצאה)', b: 'סיכום מורחב (עם תוספות של Gemini)' };
   let summing = false;
-  async function summarizeGroups(nb, groups, kind, fresh) {
-    if (summing || !groups.length) return;
-    const multi = groups.length > 1;
+  // items = [{ nb, g }] (אפשר ממחברות שונות). סיכום משותף נשמר במחברת של ההקלטה הראשונה
+  async function summarizeItems(items, kind, fresh) {
+    if (summing || !items.length) return;
+    const multi = items.length > 1, cross = items.some((x) => x.nb !== items[0].nb);
+    const nb = items[0].nb, groups = items.map((x) => x.g);
     const ids = groups.map((g) => g[0].id);
-    let store; // איפה נשמר
+    let store, holder = nb; // איפה נשמר
     if (multi) {
-      nb.msum = (nb.msum || []).filter((x) => x && Array.isArray(x.ids));
-      store = nb.msum.find((x) => x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)));
+      for (const n of lib.notebooks.values()) {
+        const f = (n.msum || []).find((x) => x && Array.isArray(x.ids) && x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)));
+        if (f) { store = f; holder = n; break; }
+      }
     } else store = groups[0][0].sum;
     const title = (multi ? groups.length + ' הקלטות · ' : '') + SUM_TITLE[kind];
-    const again = () => summarizeGroups(nb, groups, kind, true);
+    const again = () => summarizeItems(items, kind, true);
     if (!fresh && store && store[kind]) { aiShow(title, store[kind], null, again, 'סיכום מחדש'); return; }
     summing = true;
     aiShow(title, null);
     const token = aiToken;
     try {
       const body = multi
-        ? groups.map((g) => '=== ' + recName(nb, g[0]).replace(/ · חלק.*$/, '') + ' (' + dayText(g[0].start) + ') ===\n' + trText(g)).join('\n\n')
+        ? items.map((x) => '=== ' + (cross ? x.nb.name + ' · ' : '') + grpTitle(x.nb, x.g) + ' (' + dayText(x.g[0].start) + ') ===\n' + trText(x.g)).join('\n\n')
         : trText(groups[0]);
       const prompt = (multi ? SUM_MULTI : '') + (kind === 'a' ? SUM_A : SUM_B) + '\n\n' + (multi ? 'התמלולים:\n' : 'התמלול:\n') + body;
       const text = await gemini({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }, 300000);
       if (multi) {
-        if (!store) { store = { ids }; nb.msum.push(store); }
+        if (!store) { store = { ids }; holder.msum = (holder.msum || []).concat([store]); }
         store[kind] = text;
       } else groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
-      nb.updated = Date.now();
-      saveRec('notebooks', nb);
+      holder.updated = Date.now();
+      saveRec('notebooks', holder);
       if (token === aiToken) aiShow(title, text, null, again, 'סיכום מחדש');
     } catch (e) {
       console.error(e);
       if (token === aiToken) aiShow(title, null, aiErrText(e), again);
     } finally { summing = false; }
   }
-  $('#trSumA').addEventListener('click', () => { if (trView) summarizeGroups(trView.nb, [trView.grp], 'a'); });
-  $('#trSumB').addEventListener('click', () => { if (trView) summarizeGroups(trView.nb, [trView.grp], 'b'); });
-  // מחלון ההקלטות: סיכום משותף של ההקלטות המסומנות
-  $('#recSumSel').addEventListener('click', async () => {
-    const nb = recDlgNb;
-    if (!nb) return;
-    const groups = recGroups(nb).filter((g) => g.some((m) => recChecked.has(m.id)));
-    if (groups.length < 2) { toast('סמן לפחות שתי הקלטות'); return; }
-    const missing = groups.filter((g) => !g.every((m) => m.tr));
-    if (missing.length) { info('צריך קודם לתמלל: ' + missing.map((g) => recName(nb, g[0]).replace(/ · חלק.*$/, '')).join(', ') + '.'); return; }
-    const kind = await dialog({ title: 'סיכום משותף של ' + groups.length + ' הקלטות', list: [{ label: 'סיכום (רק מההרצאות)', value: 'a' }, { label: 'סיכום מורחב (עם תוספות)', value: 'b' }] });
+  $('#trSumA').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'a'); });
+  $('#trSumB').addEventListener('click', () => { if (trView) summarizeItems([{ nb: trView.nb, g: trView.grp }], 'b'); });
+  const grpTitle = (nb, g) => recName(nb, g[0]).replace(/ · חלק.*$/, '');
+  async function multiSummary(items) {
+    if (items.length < 2) { toast('סמן לפחות שתי הקלטות'); return; }
+    const missing = items.filter((x) => !x.g.every((m) => m.tr));
+    if (missing.length) { info('צריך קודם לתמלל: ' + missing.map((x) => x.nb.name + ' · ' + grpTitle(x.nb, x.g)).join(', ') + '.'); return; }
+    const kind = await dialog({ title: 'סיכום משותף של ' + items.length + ' הקלטות', list: [{ label: 'סיכום (רק מההרצאות)', value: 'a' }, { label: 'סיכום מורחב (עם תוספות)', value: 'b' }] });
     if (kind !== 'a' && kind !== 'b') return;
-    summarizeGroups(nb, groups, kind);
+    summarizeItems(items, kind);
+  }
+  // מחלון ההקלטות: סיכום משותף של ההקלטות המסומנות
+  $('#recSumSel').addEventListener('click', () => {
+    const nb = recDlgNb;
+    if (nb) multiSummary(recGroups(nb).filter((g) => g.some((m) => recChecked.has(m.id))).map((g) => ({ nb, g })));
   });
+
+  // ----- ספרייה ← "הקלטות": לפי תיקייה, ובתוכה לפי מחברת. חיפוש בתוך התמלולים -----
+  const libRecChecked = new Set(); // id של החלק הראשון בכל הקלטה
+  function allRecItems() {
+    const out = [];
+    for (const nb of aliveNbs()) for (const g of recGroups(nb)) out.push({ nb, g });
+    return out;
+  }
+  function renderRecsView(q) {
+    const items = allRecItems();
+    for (const id of [...libRecChecked]) if (!items.some((x) => x.g[0].id === id)) libRecChecked.delete(id);
+    const ql = (q || '').toLowerCase();
+    const hits = (x) => { // קטעים שמתאימים לחיפוש
+      const out = [];
+      for (const m of x.g) if (m.tr) for (const [, t] of m.tr.segs) if (t.toLowerCase().includes(ql)) out.push(t);
+      return out;
+    };
+    // שורת פעולות: סיכום משותף
+    const head = document.createElement('div');
+    head.className = 'trash-head';
+    const hint = document.createElement('span');
+    hint.textContent = items.length ? 'סימון כמה הקלטות (גם ממחברות שונות) ← סיכום משותף' : '';
+    const sb = document.createElement('button');
+    sb.className = 'tbtn';
+    const n = libRecChecked.size;
+    sb.textContent = n >= 2 ? 'סיכום משותף (' + n + ')' : 'סיכום משותף';
+    sb.disabled = n < 2;
+    sb.addEventListener('click', () => multiSummary(items.filter((x) => libRecChecked.has(x.g[0].id))));
+    head.append(hint, sb);
+    if (items.length) libBody.appendChild(head);
+    if (!items.length) { emptyMsg('אין הקלטות עדיין.\nכפתור המיקרופון בסרגל של המחברת מתחיל הקלטה.'); return; }
+    // קיבוץ: תיקייה → מחברת
+    const byFolder = new Map();
+    for (const x of items) {
+      let sn = null;
+      if (ql) { sn = hits(x); if (!sn.length && !x.nb.name.toLowerCase().includes(ql)) continue; }
+      x.snip = sn;
+      const fk = x.nb.parent && lib.folders.has(x.nb.parent) ? x.nb.parent : '';
+      if (!byFolder.has(fk)) byFolder.set(fk, new Map());
+      const nm = byFolder.get(fk);
+      if (!nm.has(x.nb)) nm.set(x.nb, []);
+      nm.get(x.nb).push(x);
+    }
+    if (!byFolder.size) { emptyMsg('לא נמצא בתמלולים'); return; }
+    const fname = (fk) => (fk ? folderPath(fk).map((f) => f.name).join(' › ') : 'בלי תיקייה');
+    const keys = [...byFolder.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : fname(a).localeCompare(fname(b), 'he')));
+    for (const fk of keys) {
+      secTitle(fname(fk));
+      for (const [nb, list] of byFolder.get(fk)) {
+        const box = document.createElement('div');
+        box.className = 'lrec-nb';
+        const nh = document.createElement('button');
+        nh.className = 'lrec-nbname';
+        nh.textContent = nb.name;
+        nh.style.borderInlineStartColor = coverOf(nb);
+        nh.addEventListener('click', openNb(nb));
+        box.appendChild(nh);
+        for (const x of list) {
+          const g = x.g, first = g[0];
+          const row = document.createElement('div');
+          row.className = 'lrec-row' + (libRecChecked.has(first.id) ? ' sel' : '');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox'; cb.checked = libRecChecked.has(first.id);
+          cb.setAttribute('aria-label', 'סימון לסיכום משותף');
+          cb.addEventListener('change', () => { if (cb.checked) libRecChecked.add(first.id); else libRecChecked.delete(first.id); renderLibrary(); });
+          const live = g.some(isLive);
+          const info2 = document.createElement('button');
+          info2.className = 'lrec-info';
+          const d = new Date(first.start), p2 = (v) => String(v).padStart(2, '0');
+          const dur = g.reduce((a, m) => a + m.dur, 0) / 1000;
+          const t1 = document.createElement('span');
+          t1.textContent = grpTitle(nb, g) + ' · ' + dayText(first.start) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ' · ' + fmtTime(dur);
+          const t2 = document.createElement('span');
+          t2.className = 'lrec-st';
+          const done = g.every((m) => m.tr), some = g.some((m) => m.tr || m.trq);
+          t2.textContent = live ? 'מקליט עכשיו' : done ? 'תומלל ✓' + (first.sum ? ' · יש סיכום' : '') : some ? 'בתמלול…' : 'לא תומלל';
+          info2.append(t1, t2);
+          if (x.snip && x.snip.length) {
+            const s3 = document.createElement('span');
+            s3.className = 'lrec-snip';
+            s3.textContent = '"' + x.snip[0].slice(0, 140) + '"' + (x.snip.length > 1 ? ' (+' + (x.snip.length - 1) + ')' : '');
+            info2.appendChild(s3);
+          }
+          info2.disabled = live;
+          info2.addEventListener('click', () => transcribeOpen(nb, first, ql));
+          const pb = document.createElement('button');
+          pb.className = 'lrec-play';
+          pb.disabled = live;
+          pb.setAttribute('aria-label', 'ניגון (פותח את המחברת)');
+          pb.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.play + '"/></svg>';
+          pb.addEventListener('click', () => playInNb(nb, first, 0));
+          row.append(cb, pb, info2);
+          box.appendChild(row);
+        }
+        libBody.appendChild(box);
+      }
+    }
+  }
 
   // ===================== הפעלה =====================
   inkDark = settings.dark;
