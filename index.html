@@ -34,6 +34,9 @@
     <button class="tool" data-tool="shape" title="צורות" aria-label="צורות">
       <svg viewBox="0 0 24 24"><path d="M3.5 3.5h8v8h-8z"/><circle cx="16.5" cy="16.5" r="4.5"/></svg>
     </button>
+    <button class="tool" data-tool="text" title="הקלדה" aria-label="הקלדה">
+      <svg viewBox="0 0 24 24"><path d="M5 6V4.5h14V6 M12 4.5v15 M9 19.5h6"/></svg>
+    </button>
     <button class="tool" data-tool="laser" title="מצביע לייזר" aria-label="מצביע לייזר">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><path d="M12 3v3.5 M12 17.5V21 M3 12h3.5 M17.5 12H21 M5.6 5.6l2.3 2.3 M16.1 16.1l2.3 2.3"/></svg>
     </button>
@@ -95,31 +98,43 @@
   <div class="menu-label">סוג דף</div>
   <div class="paper-grid" id="paperGrid"></div>
   <div class="menu-sep"></div>
-  <button data-cmd="cont" id="contBtn">גלילה רציפה בין עמודים</button>
+  <div class="menu-label">העמוד</div>
   <button data-cmd="fav" id="favBtn">עמוד מועדף ★</button>
   <button data-cmd="grow" id="growBtn">דף שגדל (מתארך כשכותבים למטה)</button>
   <button data-cmd="shrink">הקטנת הדף (הסרת החלק הריק בסוף)</button>
-  <button data-cmd="dark" id="darkBtn">מצב כהה</button>
-  <button data-cmd="full" id="fullBtn">מסך מלא</button>
-  <button data-cmd="view" id="viewBtn">צפייה בלבד</button>
-  <button data-cmd="hidebar">הסתרת הסרגל</button>
-  <div class="menu-sep"></div>
-  <button data-cmd="imgGal">הוספת תמונה מהגלריה</button>
-  <button data-cmd="imgCam">צילום תמונה במצלמה</button>
-  <button data-cmd="imgPaste">הדבקת תמונה מהלוח</button>
-  <button data-cmd="pdfAdd">הוספת עמודים מקובץ PDF</button>
-  <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
-  <button data-cmd="recs">הקלטות במחברת</button>
-  <button data-cmd="sums">סיכומים במחברת</button>
-  <button data-cmd="ask">שאלה על המחברת (Gemini)</button>
-  <button data-cmd="aihist">היסטוריית Gemini</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.17</div>
-  <button data-cmd="pdfExport">ייצוא ל-PDF</button>
-  <div class="menu-sep"></div>
-  <button data-cmd="fit">התאמה לרוחב המסך</button>
   <button data-cmd="clear">ניקוי הדף</button>
-  <button data-cmd="backup">גיבוי המחברת לקובץ</button>
-  <button data-cmd="fast" id="fastBtn">כתיבה מהירה (ניסיוני)</button>
+  <div class="menu-sep"></div>
+  <button class="msub-head" data-sub="add">הוספה<small>תמונה, מצלמה, PDF</small></button>
+  <div class="msub" data-sub="add" hidden>
+    <button data-cmd="imgGal">תמונה מהגלריה</button>
+    <button data-cmd="imgCam">צילום במצלמה</button>
+    <button data-cmd="imgPaste">תמונה מהלוח</button>
+    <button data-cmd="pdfAdd">עמודים מקובץ PDF</button>
+    <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
+  </div>
+  <button class="msub-head" data-sub="ai">הקלטות ו-Gemini<small>סיכומים, שאלה, היסטוריה</small></button>
+  <div class="msub" data-sub="ai" hidden>
+    <button data-cmd="recs">הקלטות במחברת</button>
+    <button data-cmd="sums">סיכומים במחברת</button>
+    <button data-cmd="ask">שאלה על המחברת</button>
+    <button data-cmd="aihist">היסטוריית Gemini</button>
+  </div>
+  <button class="msub-head" data-sub="view">תצוגה<small>כהה, מסך מלא, גלילה</small></button>
+  <div class="msub" data-sub="view" hidden>
+    <button data-cmd="cont" id="contBtn">גלילה רציפה בין עמודים</button>
+    <button data-cmd="fit">התאמה לרוחב המסך</button>
+    <button data-cmd="dark" id="darkBtn">מצב כהה</button>
+    <button data-cmd="full" id="fullBtn">מסך מלא</button>
+    <button data-cmd="view" id="viewBtn">צפייה בלבד</button>
+    <button data-cmd="hidebar">הסתרת הסרגל</button>
+    <button data-cmd="fast" id="fastBtn">כתיבה מהירה (ניסיוני)</button>
+  </div>
+  <button class="msub-head" data-sub="save">ייצוא וגיבוי<small>PDF, קובץ גיבוי</small></button>
+  <div class="msub" data-sub="save" hidden>
+    <button data-cmd="pdfExport">ייצוא ל-PDF</button>
+    <button data-cmd="backup">גיבוי המחברת לקובץ</button>
+  </div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.18</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -287,6 +302,32 @@
       <button id="aiCopy" hidden>העתקה</button>
       <button id="aiDel" hidden>מחיקה</button>
       <button id="aiClose">סגירה</button>
+    </div>
+  </div>
+</div>
+<div id="textDlg" hidden>
+  <div class="dlg-box">
+    <div class="dlg-title" id="textTitle">הקלדה</div>
+    <textarea id="textArea" dir="auto" rows="5" placeholder="כותבים כאן. Enter = שורה חדשה"></textarea>
+    <div class="dlg-btns">
+      <button class="ok" id="textOk">שמירה</button>
+      <button id="textCancel">ביטול</button>
+    </div>
+  </div>
+</div>
+<div id="triDlg" hidden>
+  <div class="dlg-box">
+    <div class="dlg-title">משולש בגודל מדויק (במשבצות)</div>
+    <div class="seg" id="triKinds"></div>
+    <div class="tri-in">
+      <label><span id="triLa">צלע</span><input type="number" id="triA" min="0.5" max="60" step="0.5" inputmode="decimal"></label>
+      <label id="triBL"><span id="triLb">גובה</span><input type="number" id="triB" min="0.5" max="60" step="0.5" inputmode="decimal"></label>
+    </div>
+    <canvas id="triC"></canvas>
+    <div class="tri-info" id="triInfo"></div>
+    <div class="dlg-btns">
+      <button class="ok" id="triOk">יצירה</button>
+      <button id="triCancel">ביטול</button>
     </div>
   </div>
 </div>
