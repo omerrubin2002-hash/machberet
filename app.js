@@ -4159,7 +4159,12 @@
       if (typeof nb.cover === 'string') r.cover = nb.cover;
       if (Array.isArray(nb.recs)) { // הקלטות: רק הפרטים (הקול עצמו ב-audio)
         const rs = nb.recs.filter((m) => m && typeof m.id === 'string' && m.id.startsWith('rec:') && fin(m.start) && fin(m.dur))
-          .map((m) => ({ id: m.id, start: m.start, dur: Math.max(0, m.dur), mime: str(m.mime, 'audio/webm') }));
+          .map((m) => {
+            const o = { id: m.id, start: m.start, dur: Math.max(0, m.dur), mime: str(m.mime, 'audio/webm') };
+            if (typeof m.grp === 'string' && m.grp) o.grp = m.grp; // הקלטה ארוכה: החלקים שלה
+            if (Number.isInteger(m.part) && m.part > 0) o.part = m.part;
+            return o;
+          });
         if (rs.length) r.recs = rs;
       }
       r.trashed = +nb.trashed || 0; // תמיד נקבע: מחברת שנמצאת כאן בסל חוזרת מהסל לפי הגיבוי
@@ -5256,7 +5261,50 @@
     recBtn.classList.toggle('rec-on', on);
     recBtn.disabled = recBusy;
     recBtn.title = on ? 'עצירת ההקלטה' : 'הקלטה';
-    recTime.textContent = on ? fmtTime((Date.now() - recorder.meta.start) / 1000) : '';
+    recTime.textContent = on ? fmtTime((Date.now() - recorder.grpStart) / 1000) : '';
+  }
+  // הקלטה ארוכה מתחלקת לחלקים של 15 דקות (לתמלול בקטעים). כל החלקים באותה קבוצה (grp), part = מספר החלק.
+  // החלק החדש מתחיל לפני שהקודם נעצר, על אותו מיקרופון, כך שאין רגע שלא הוקלט.
+  const REC_PART_MS = 15 * 60e3;
+  let recTimer = 0;
+  function makePart(stream, nb, mime, grp, part, grpStart) {
+    let mr = null;
+    try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, mime ? { mimeType: mime } : {})); }
+    catch (e) { try { mr = new MediaRecorder(stream); } catch (e2) { mr = null; } }
+    if (!mr) return null;
+    const meta = { id: 'rec:' + uid(), start: Date.now(), dur: 0, mime: mr.mimeType || mime || 'audio/webm', part };
+    meta.grp = grp || meta.id;
+    const R = { mr, stream, nb, meta, mime, seq: 0, done: false, final: false, grpStart: grpStart || 0 };
+    mr.ondataavailable = (e) => {
+      if (!e.data || !e.data.size) return;
+      const id = partPrefix(meta.id) + String(R.seq++).padStart(6, '0'), blob = e.data;
+      meta.dur = Date.now() - meta.start;
+      persist(() => DB.putFile({ id, blob }));
+      saveRec('notebooks', nb);
+    };
+    mr.onstop = () => finishPart(R);
+    mr.onerror = (e) => {
+      console.error(e);
+      if (recorder === R) R.final = true; // תקלה בחלק הפעיל: עוצרים את כל ההקלטה (מה שהוקלט נשמר)
+      try { if (mr.state !== 'inactive') mr.stop(); else finishPart(R); } catch (er) { finishPart(R); }
+    };
+    try { mr.start(REC_SLICE); } catch (err) { console.error(err); return null; }
+    meta.start = Date.now();
+    if (!R.grpStart) R.grpStart = meta.start;
+    nb.recs = (nb.recs || []).concat([meta]);
+    saveRec('notebooks', nb);
+    return R;
+  }
+  function recTick() {
+    const R = recorder;
+    if (R && !recBusy && Date.now() - R.meta.start >= REC_PART_MS) {
+      const nw = makePart(R.stream, R.nb, R.mime, R.meta.grp, (R.meta.part || 1) + 1, R.grpStart);
+      if (nw) { // אם החלק החדש לא התחיל, ממשיכים בחלק הנוכחי
+        recorder = nw;
+        try { R.mr.stop(); } catch (e) { finishPart(R); }
+      }
+    }
+    updateRecUI();
   }
   async function keepAwake() {
     try { if (recorder && navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* ignore */ }
@@ -5265,7 +5313,7 @@
     if (recorder || recBusy || !curNb) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { info('המכשיר הזה לא תומך בהקלטה.'); return; }
     recBusy = true; updateRecUI();
-    let stream = null, mr = null;
+    let stream = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
@@ -5276,39 +5324,17 @@
     }
     const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
     const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
-    try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, mime ? { mimeType: mime } : {})); }
-    catch (e) { try { mr = new MediaRecorder(stream); } catch (e2) { mr = null; } }
-    if (!mr) {
+    const R = makePart(stream, curNb, mime, null, 1, 0);
+    if (!R) {
       stream.getTracks().forEach((t) => t.stop());
       recBusy = false; updateRecUI();
       info('ההקלטה לא הצליחה להתחיל. נסה שוב.');
       return;
     }
-    const nb = curNb;
-    const meta = { id: 'rec:' + uid(), start: Date.now(), dur: 0, mime: mr.mimeType || mime || 'audio/webm' };
-    const R = { mr, stream, nb, meta, seq: 0, timer: 0 };
-    mr.ondataavailable = (e) => {
-      if (!e.data || !e.data.size) return;
-      const id = partPrefix(meta.id) + String(R.seq++).padStart(6, '0'), blob = e.data;
-      meta.dur = Date.now() - meta.start;
-      persist(() => DB.putFile({ id, blob }));
-      saveRec('notebooks', nb);
-    };
-    mr.onstop = () => finishRec(R);
-    mr.onerror = (e) => { console.error(e); try { if (mr.state !== 'inactive') mr.stop(); } catch (er) { finishRec(R); } };
-    try { mr.start(REC_SLICE); } catch (err) {
-      console.error(err);
-      stream.getTracks().forEach((t) => t.stop());
-      recBusy = false; updateRecUI();
-      info('ההקלטה לא הצליחה להתחיל. נסה שוב.');
-      return;
-    }
-    meta.start = Date.now();
-    nb.recs = (nb.recs || []).concat([meta]);
-    saveRec('notebooks', nb);
     recorder = R;
     recBusy = false;
-    R.timer = setInterval(updateRecUI, 1000);
+    clearInterval(recTimer);
+    recTimer = setInterval(recTick, 1000);
     updateRecUI();
     keepAwake();
     toast('מקליט… אפשר לכתוב במקביל');
@@ -5316,20 +5342,26 @@
   function stopRec() {
     const R = recorder;
     if (!R || recBusy) return;
+    R.final = true;
     recBusy = true; updateRecUI();
-    try { R.mr.stop(); } catch (e) { finishRec(R); }
+    try { R.mr.stop(); } catch (e) { finishPart(R); }
   }
-  async function finishRec(R) {
+  // חלק נגמר: מאחדים את הקול שלו. ואם זה הסוף (עצירה / תקלה): משחררים את המיקרופון
+  async function finishPart(R) {
     if (R.done) return;
     R.done = true;
-    clearInterval(R.timer);
-    R.stream.getTracks().forEach((t) => t.stop());
-    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    const last = R.final || recorder === R;
+    if (last) {
+      clearInterval(recTimer); recTimer = 0;
+      R.stream.getTracks().forEach((t) => t.stop());
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+      if (recorder === R) recorder = null;
+    }
     R.meta.dur = Math.max(R.meta.dur, Date.now() - R.meta.start);
     R.nb.updated = Date.now();
     saveRec('notebooks', R.nb);
     try { await persist(() => mergeRec(R.meta.id)); } catch (err) { console.error(err); } // נכשל: החלקים נשארים ומאוחדים בפתיחה הבאה
-    if (recorder === R) recorder = null;
+    if (!last) return;
     recBusy = false;
     updateRecUI();
     toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע');
@@ -5415,8 +5447,7 @@
     plTime.textContent = fmtTime(audio.currentTime);
     plDur.textContent = fmtTime(tot);
     if (!seeking) plSeek.value = tot ? Math.round(audio.currentTime / tot * 1000) : 0;
-    const list = play.nb.recs || [], i = list.findIndex((m) => m.id === play.meta.id);
-    plList.textContent = 'הקלטה ' + (i + 1) + '/' + list.length;
+    plList.textContent = recName(play.nb, play.meta);
   }
   ['timeupdate', 'play', 'pause', 'ended', 'durationchange'].forEach((ev) => audio.addEventListener(ev, updatePlayerUI));
   plPlay.addEventListener('click', () => {
@@ -5429,10 +5460,27 @@
   $('#plBack').addEventListener('click', () => { if (play) audio.currentTime = Math.max(0, audio.currentTime - 10); });
   $('#plFwd').addEventListener('click', () => { if (play) audio.currentTime = Math.min(plTotal(), audio.currentTime + 10); });
   $('#plClose').addEventListener('click', () => closePlayer());
-  const recLabel = (m, i) => {
+  // הקלטות לפי קבוצה (הקלטה ארוכה = כמה חלקים של 15 דקות), בסדר ההקלטה
+  function recGroups(nb) {
+    const map = new Map();
+    for (const m of nb.recs || []) { const g = m.grp || m.id; if (!map.has(g)) map.set(g, []); map.get(g).push(m); }
+    return [...map.values()];
+  }
+  function recName(nb, m) {
+    const gs = recGroups(nb), gi = gs.findIndex((g) => g.includes(m)), g = gs[gi] || [m];
+    return 'הקלטה ' + (gi + 1) + (g.length > 1 ? ' · חלק ' + (g.indexOf(m) + 1) + '/' + g.length : '');
+  }
+  const recLabel = (nb, m) => {
     const d = new Date(m.start), p = (n) => String(n).padStart(2, '0');
-    return 'הקלטה ' + (i + 1) + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
+    return recName(nb, m) + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
   };
+  // חלק נגמר: ממשיכים לבד לחלק הבא של אותה הקלטה
+  audio.addEventListener('ended', () => {
+    if (!play) return;
+    const g = recGroups(play.nb).find((x) => x.includes(play.meta));
+    const next = g && g[g.indexOf(play.meta) + 1];
+    if (next && !(recorder && recorder.meta.id === next.id)) openPlayer(play.nb, next, 0, true);
+  });
   // ----- חלון ההקלטות במחברת: ניגון, מחיקה של אחת (פח בכל שורה), ומחיקה של כמה יחד (סימון + "מחיקת הנבחרות") -----
   const recDlg = $('#recDlg'), recListEl = $('#recList'), recDelSel = $('#recDelSel'), recSelAll = $('#recSelAll');
   let recDlgNb = null;
@@ -5466,7 +5514,7 @@
       pb.className = 'rec-play';
       pb.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.play + '"/></svg>';
       const sp = document.createElement('span');
-      sp.textContent = live ? recLabel(m, i) + ' · מקליט עכשיו' : recLabel(m, i);
+      sp.textContent = live ? recLabel(nb, m) + ' · מקליט עכשיו' : recLabel(nb, m);
       pb.appendChild(sp);
       pb.addEventListener('click', () => {
         if (live) { toast('ההקלטה עדיין פעילה. עצור אותה כדי לנגן.'); return; }
@@ -5505,7 +5553,7 @@
     metas = metas.filter((m) => !(recorder && recorder.meta.id === m.id));
     if (!metas.length) return;
     const title = metas.length === 1
-      ? 'למחוק את ההקלטה?\n' + recLabel(metas[0], (nb.recs || []).indexOf(metas[0])) + '\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.'
+      ? 'למחוק את ההקלטה?\n' + recLabel(nb, metas[0]) + '\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.'
       : 'למחוק ' + metas.length + ' הקלטות?\nהכתב נשאר. אי אפשר להחזיר את ההקלטות.';
     if (!await dialog({ title, ok: 'מחיקה', danger: true })) return;
     const ids = new Set(metas.map((m) => m.id));
