@@ -1957,7 +1957,12 @@
   function inkRec() {
     if (inkPlugin === undefined) {
       const C = window.Capacitor;
-      inkPlugin = C && C.isNativePlatform && C.isNativePlatform() && C.registerPlugin ? C.registerPlugin('InkRecognizer') : null;
+      // הגשר של Capacitor (בטעינה מ-GitHub Pages) נותן nativePromise ולא registerPlugin
+      const ok = C && C.isNativePlatform && C.isNativePlatform() && C.nativePromise;
+      inkPlugin = ok ? {
+        prepare: (o) => C.nativePromise('InkRecognizer', 'prepare', o),
+        recognize: (o) => C.nativePromise('InkRecognizer', 'recognize', o),
+      } : null;
     }
     return inkPlugin;
   }
