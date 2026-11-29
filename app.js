@@ -446,14 +446,32 @@
     return new Uint8Array(await r.blob.arrayBuffer());
   }
   const pdfDocs = new Map(); // file id -> Promise<PDFDocumentProxy>
+  // משחרר PDF מהזיכרון (גם מה-Worker של pdf.js); ייפתח שוב מהמכשיר כשצריך
+  function dropPdf(id) {
+    const p = pdfDocs.get(id);
+    pdfDocs.delete(id);
+    if (p) p.then((d) => d && d.destroy && d.destroy()).catch(() => {});
+  }
+  // לא משחררים: PDF של המחברת הפתוחה, PDF שהיה בשימוש בדקה האחרונה (ייצוא), או שמוחזק (ייבוא באמצע)
+  const PDF_KEEP = 3, pdfUsed = new Map(), pdfPin = new Set();
   function getPdf(id) {
+    pdfUsed.set(id, Date.now());
     let p = pdfDocs.get(id);
-    if (!p) {
-      p = (async () => { const pdfjs = await loadPdfjs(); return pdfjs.getDocument({ data: await fileBytes(id), isEvalSupported: false }).promise; })();
-      p.catch(() => pdfDocs.delete(id));
-      pdfDocs.set(id, p);
-    }
+    if (p) { pdfDocs.delete(id); pdfDocs.set(id, p); return p; } // אחרון בשימוש = בסוף
+    p = (async () => { const pdfjs = await loadPdfjs(); return pdfjs.getDocument({ data: await fileBytes(id), isEvalSupported: false }).promise; })();
+    p.catch(() => { if (pdfDocs.get(id) === p) pdfDocs.delete(id); });
+    pdfDocs.set(id, p);
+    trimPdfs();
     return p;
+  }
+  function trimPdfs() {
+    if (pdfDocs.size <= PDF_KEEP) return;
+    const inUse = new Set();
+    if (curNb) for (const pg of curNb.pages) if (pg.bg) inUse.add(pg.bg.file);
+    for (const id of [...pdfDocs.keys()]) { // הישנים קודם
+      if (pdfDocs.size <= PDF_KEEP) break;
+      if (!inUse.has(id) && !pdfPin.has(id) && Date.now() - (pdfUsed.get(id) || 0) > 60e3) { dropPdf(id); pdfUsed.delete(id); }
+    }
   }
   // תמונת עמוד PDF מלא: עד ~7 מיליון פיקסלים (בערך רזולוציית המסך), עד 6 עמודים בזיכרון.
   // בזום, החלק שעל המסך מצויר חד בנפרד (bgDetail), אז אין צורך בתמונה ענקית של כל העמוד.
@@ -1134,6 +1152,12 @@
   }
   // היסטוריה של עמוד: מהזיכרון, ואם אין, נטענת מהמכשיר
   function historyFor(pid) {
+    // עמודים אחרים: בזיכרון רק 50 הפעולות האחרונות (כמו מה שנשמר במכשיר), כדי שהזיכרון לא יגדל לאורך זמן
+    for (const [id, o] of histories) {
+      if (id === pid || o.loading) continue;
+      if (o.u.length > UNDO_KEEP) o.u.splice(0, o.u.length - UNDO_KEEP);
+      if (o.r.length > UNDO_KEEP) o.r.splice(0, o.r.length - UNDO_KEEP);
+    }
     let h = histories.get(pid);
     if (h) return h;
     h = { u: [], r: [], loading: true };
@@ -5358,7 +5382,7 @@
         return !used.has(id);
       });
       if (ids.length) await DB.delFiles(ids);
-      for (const id of ids) pdfDocs.delete(id);
+      for (const id of ids) dropPdf(id);
     });
   }
 
@@ -5728,10 +5752,14 @@
     const n = v.nbs.length;
     if (!await dialog({ title: 'הקובץ תקין. לשחזר ממנו ' + nbCountText(n) + '?\nמה שכבר קיים כאן לא יימחק. מחברת שנמצאת גם כאן וגם בגיבוי תתעדכן לפי הגיבוי.', ok: 'שחזור' })) return;
     // הקלטות שהקול שלהן שמור ב-Drive כקובץ נפרד: מורידים ובודקים לפני שכותבים משהו
+    let miss = 0;
     for (;;) {
       try { await fetchRefAudio(v); break; } catch (err) {
         console.error(err);
-        if (!await dialog({ title: (err && err.auth ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך חיבור ל-Drive כדי להוריד אותן.' : !navigator.onLine ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך אינטרנט.' : 'לא הצלחתי להוריד את ההקלטות מ-Google Drive.') + '\nלא שיניתי כלום.', ok: 'נסה שוב' })) return;
+        const ch = await dialog({ title: (err && err.auth ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך חיבור ל-Drive כדי להוריד אותן.' : !navigator.onLine ? 'ההקלטות בגיבוי הזה שמורות ב-Google Drive, וצריך אינטרנט.' : 'לא הצלחתי להוריד חלק מההקלטות מ-Google Drive.') + '\nלא שיניתי כלום.',
+          list: [{ label: 'נסה שוב', value: 'retry' }, { label: 'שחזור בלי ההקלטות החסרות', value: 'skip' }] });
+        if (ch === 'skip') { miss = await fetchRefAudio(v, true); break; }
+        if (ch !== 'retry') return;
       }
     }
     for (;;) {
@@ -5741,7 +5769,7 @@
       }
     }
     if (!library.hidden) renderLibrary();
-    toast('השחזור הושלם ✓');
+    toast(miss ? 'השחזור הושלם ✓ (' + miss + ' הקלטות לא ירדו; שחזור נוסף מאותו גיבוי ינסה שוב)' : 'השחזור הושלם ✓');
   }
   async function applyRestore(v) {
     flushLive(); clearSelection();
@@ -5767,7 +5795,7 @@
     const haveIds = new Set((await DB.fileIds()).map(String));
     const auds = v.auds.filter((a) => a.blob && !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id)).map((a) => ({ id: a.id, name: '', blob: a.blob }));
     await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds)); // הכול או כלום
-    for (const f of v.files) pdfDocs.delete(f.id);
+    for (const f of v.files) dropPdf(f.id);
     for (const f of fRecs) { const o = lib.folders.get(f.id); if (o) Object.assign(o, f); else lib.folders.set(f.id, f); }
     for (const n of nRecs) { const o = lib.notebooks.get(n.id); if (o) Object.assign(o, n); else lib.notebooks.set(n.id, n); }
     // מחברת/תיקייה ששוחזרה לתוך תיקייה שנמצאת בסל: עוברת לספרייה הראשית, כדי שתראה אותה
@@ -6006,22 +6034,30 @@
     return true;
   }
   // שחזור: מורידים מ-Drive את הקול של הקלטות שמופיעות כהפניה ואין אותן כאן
-  async function fetchRefAudio(v) {
+  // skip = "שחזור בלי ההקלטות החסרות": הקלטה שלא ירדה מדלגים עליה (אפשר להוריד אותה בשחזור נוסף מאותו גיבוי).
+  // מחזיר כמה הקלטות חסרות
+  async function fetchRefAudio(v, skip) {
     const haveIds = new Set((await DB.fileIds()).map(String));
     const need = v.auds.filter((a) => a.ref && !a.blob && !haveIds.has(a.id));
-    if (!need.length) return;
-    if (!navigator.onLine) throw new Error('offline');
-    await getToken('');
-    const folder = await driveFolder();
-    let i = 0;
+    if (!need.length) return 0;
+    let folder;
+    try {
+      if (!navigator.onLine) throw new Error('offline');
+      await getToken('');
+      folder = await driveFolder();
+    } catch (err) { if (skip) return need.length; throw err; }
+    let i = 0, miss = 0;
     for (const a of need) {
       toast('מוריד הקלטות מ-Drive… ' + (++i) + '/' + need.length);
-      const f = await driveFindAud(folder, a.id);
-      if (!f) throw new Error('missing ' + a.id);
-      const raw = await (await gfetch(GAPI + 'files/' + f.id + '?alt=media')).arrayBuffer();
-      if (raw.byteLength !== a.size) throw new Error('size ' + a.id);
-      a.blob = new Blob([raw], { type: a.mime });
+      try {
+        const f = await driveFindAud(folder, a.id);
+        if (!f) throw new Error('missing ' + a.id);
+        const raw = await (await gfetch(GAPI + 'files/' + f.id + '?alt=media')).arrayBuffer();
+        if (raw.byteLength !== a.size) throw new Error('size ' + a.id);
+        a.blob = new Blob([raw], { type: a.mime });
+      } catch (err) { if (!skip) throw err; console.error(err); miss++; }
     }
+    return miss;
   }
   async function driveUpload(blob, name) {
     const folder = await driveFolder();
@@ -6385,7 +6421,7 @@
   async function importPdf(file, target) {
     if (importBusy) return;
     importBusy = true;
-    let msg = null, ok = false;
+    let msg = null, ok = false, pinned = null;
     try {
       toast('פותח את הקובץ…');
       const pdfjs = await loadPdfjs();
@@ -6405,6 +6441,7 @@
       }
       await persist(() => DB.putFile({ id: fileId, name: String(file.name || ''), blob: new Blob([bytes], { type: 'application/pdf' }) }));
       pdfDocs.set(fileId, Promise.resolve(doc));
+      pdfPin.add(fileId); pinned = fileId; // לא משתחרר מהזיכרון באמצע הייבוא
       flushLive(); clearSelection();
       try { await inkConvert(pages.map((pg) => ({ pg, doc })), true); } catch (e) { console.error(e); } // כתב יד → כתב עריך (אם המשתמש רוצה)
       if (target === 'append' && curNb) {
@@ -6422,7 +6459,7 @@
       fitWidth(); render();
       toast(n === 1 ? 'נוסף עמוד אחד מה-PDF' : 'נוספו ' + n + ' עמודים מה-PDF');
       ok = true;
-    } catch (err) { console.error(err); } finally { importBusy = false; }
+    } catch (err) { console.error(err); } finally { importBusy = false; if (pinned) { pdfPin.delete(pinned); pdfUsed.set(pinned, Date.now()); } }
     if (!ok && await dialog({ title: msg || 'הייבוא לא הצליח.\nשום דבר לא השתנה.', ok: 'נסה שוב' })) pickPdf(target);
   }
 
@@ -7210,11 +7247,14 @@
       audio.addEventListener('error', () => { if (!done) { done = true; res(); } }, { once: true });
     });
   }
+  let playTok = 0;
   async function openPlayer(nb, meta, sec, autoplay) {
     if (!play || play.meta.id !== meta.id) {
       closePlayer(true);
+      const tok = ++playTok; // שתי הקשות מהירות: רק האחרונה פותחת (אחרת הקול הראשון נשאר בזיכרון)
       let blob = null;
       try { blob = await recBlob(meta.id); } catch (err) { console.error(err); }
+      if (tok !== playTok) return;
       if (!blob) { toast('ההקלטה לא נמצאה'); return; }
       play = { nb, meta, url: URL.createObjectURL(blob) };
       audio.src = play.url;
@@ -7448,6 +7488,8 @@
     segs.title = title;
     return segs;
   }
+  // הפרטים העדכניים של הקלטה (שחזור מחליף את האובייקטים ב-nb.recs באובייקטים חדשים עם אותו id)
+  const liveMeta = (nb, m) => (nb.recs || []).find((x) => x.id === m.id) || m;
   function trFind() { // החלק הבא בתור
     for (const nb of lib.notebooks.values()) {
       if (nb.trashed) continue;
@@ -7495,9 +7537,10 @@
         model = 'whisper';
       }
       if (!segs.length) throw aiErr('empty');
-      m.tr = { segs: segs.slice(), model, at: Date.now() };
-      if (segs.title) m.tr.title = segs.title;
-      delete m.trq;
+      const lm = liveMeta(nb, m); // אם בינתיים היה שחזור: ההקלטה ברשימה הנוכחית (אחרת התוצאה הולכת לאיבוד)
+      lm.tr = { segs: segs.slice(), model, at: Date.now() };
+      if (segs.title) lm.tr.title = segs.title;
+      delete lm.trq;
       nb.updated = Date.now();
       saveRec('notebooks', nb);
       trState.delete(m.id);
@@ -7734,11 +7777,14 @@
       const prompt = (multi ? SUM_MULTI : '') + (kind === 'a' ? SUM_A : SUM_B) + SUM_HEAD + '\n\n' + (multi ? 'התמלולים:\n' : 'התמלול:\n') + body;
       const text = await gemini({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }, 300000);
       if (multi) {
+        // אם בינתיים היה שחזור, הרשימה הוחלפה: מחפשים שוב את הסיכום המשותף ברשימה הנוכחית
+        if (store && !(holder.msum || []).includes(store)) store = (holder.msum || []).find((x) => x && Array.isArray(x.ids) && x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)));
         if (!store) { store = { ids }; holder.msum = (holder.msum || []).concat([store]); }
         store[kind] = text;
       } else {
-        groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
-        if (sumHead(text)) groups[0][0].title = sumHead(text); // הסיכום רואה את כל ההקלטה: הכותרת שלו גוברת על כותרות החלקים
+        const m0 = liveMeta(nb, groups[0][0]);
+        m0.sum = Object.assign({}, m0.sum, { [kind]: text });
+        if (sumHead(text)) m0.title = sumHead(text); // הסיכום רואה את כל ההקלטה: הכותרת שלו גוברת על כותרות החלקים
       }
       holder.updated = Date.now();
       saveRec('notebooks', holder);
