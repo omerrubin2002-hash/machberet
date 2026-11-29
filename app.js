@@ -1973,7 +1973,8 @@
   }
 
   // ===================== Gemini (דרך הסקריפט הקבוע; המפתח שמור רק בסקריפט) =====================
-  const GEMINI_MODEL = 'gemini-3.8-flash';
+  // gemini-3.8-flash לא ענה בכלל בבדיקה (29.11), 3.6 ענה תוך ~12 שנ'
+  const GEMINI_MODEL = 'gemini-3.6-flash';
   const aiModel = () => settings.ai.model.trim() || GEMINI_MODEL;
   function aiErr(code, msg) { const e = new Error(msg || code); e.ai = code; return e; }
   // req = גוף בקשת generateContent. מחזיר את הטקסט של התשובה
@@ -1982,9 +1983,10 @@
     if (!s) throw aiErr('noscript');
     if (!navigator.onLine) throw aiErr('offline');
     let r;
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 150000);
     try {
-      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model: aiModel(), req }), cache: 'no-store', redirect: 'follow' });
-    } catch (e) { throw aiErr('net'); }
+      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model: aiModel(), req }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
+    } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
     if (!r.ok) throw aiErr('net', 'script ' + r.status);
     let j = null;
     try { j = await r.json(); } catch (e) { /* דף HTML = הסקריפט לא מאושר */ }
@@ -2001,6 +2003,7 @@
       noscript: 'צריך קודם חיבור קבוע (הגדרות ← Google Drive ← הדבקת קוד).',
       offline: 'אין אינטרנט כרגע. Gemini עובד רק עם אינטרנט.',
       net: 'לא הצלחתי לדבר עם Google.',
+      slow: 'Gemini לא ענה אחרי יותר משתי דקות. אפשר לנסות שוב, או מודל אחר (הגדרות ← Gemini).',
       script: 'הסקריפט ב-Google לא מאושר או שהקוד שגוי.',
       oldscript: 'הסקריפט ב-Google עוד לא עודכן ל-Gemini.',
       nokey: 'המפתח של Gemini עוד לא נשמר בסקריפט.',
