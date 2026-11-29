@@ -104,7 +104,7 @@
   <button data-cmd="pdfAdd">הוספת עמודים מקובץ PDF</button>
   <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
   <button data-cmd="recs">הקלטות במחברת</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 35</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 36</div>
   <button data-cmd="pdfExport">ייצוא ל-PDF</button>
   <div class="menu-sep"></div>
   <button data-cmd="fit">התאמה לרוחב המסך</button>
@@ -218,6 +218,17 @@
       <button class="ok danger" id="recDelSel" disabled>מחיקת הנבחרות</button>
       <button id="recSelAll">בחירת הכול</button>
       <button id="recDlgClose">סגירה</button>
+    </div>
+  </div>
+</div>
+<div id="aiDlg" hidden>
+  <div class="dlg-box">
+    <div class="dlg-title" id="aiTitle">הסבר</div>
+    <div class="ai-body" id="aiBody"></div>
+    <div class="dlg-btns">
+      <button class="ok" id="aiRetry" hidden>נסה שוב</button>
+      <button id="aiCopy" hidden>העתקה</button>
+      <button id="aiClose">סגירה</button>
     </div>
   </div>
 </div>
