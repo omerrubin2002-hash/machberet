@@ -4469,8 +4469,10 @@
   function renderPagesPanel() {
     if (!curNb) return;
     const tok = ++ppToken, jobs = [], titles = settings.ppTitles;
+    // רחב (טקסט ליד התמונה) רק כשיש הרבה כיתוב; אחרת צר כמו פעם, והכותרת מתחת לתמונה
+    const wide = titles && curNb.pages.some((p) => (p.title || '').length + (p.note || '').length > 70);
     $('#ppTitle').textContent = curNb.name;
-    pagesPanel.classList.toggle('titles', titles);
+    pagesPanel.classList.toggle('titles', wide);
     $('#ppTitles').textContent = titles ? 'הסתרת כותרות' : 'כותרות';
     ppList.textContent = '';
     let curEl = null;
@@ -4496,14 +4498,15 @@
       star.textContent = pg.fav ? '★' : '☆';
       star.setAttribute('aria-label', 'עמוד מועדף');
       star.addEventListener('click', (e) => { e.stopPropagation(); pg.fav = !pg.fav; saveRec('notebooks', curNb); renderPagesPanel(); toast(pg.fav ? 'נוסף למועדפים ★' : 'הוסר מהמועדפים'); });
-      th.append(img, num, kb, star);
+      th.append(img, kb, star);
+      if (!titles || wide) th.appendChild(num);
       it.appendChild(th);
       if (titles) { // כותרת + תקציר. הקשה = עריכה
         const tx = document.createElement('button');
-        tx.className = 'pp-text';
+        tx.className = 'pp-text' + (wide ? '' : ' compact');
         const t1 = document.createElement('span');
         t1.className = 'pp-t' + (pg.title ? '' : ' empty');
-        t1.textContent = pg.title || '+ כותרת';
+        t1.textContent = wide ? pg.title || '+ כותרת' : (i + 1) + (pg.title ? ' · ' + pg.title : '  + כותרת');
         tx.appendChild(t1);
         if (pg.note) { const t2 = document.createElement('span'); t2.className = 'pp-n'; t2.textContent = pg.note; tx.appendChild(t2); }
         tx.addEventListener('click', (e) => { e.stopPropagation(); editPageTitle(pg); });
@@ -6959,11 +6962,19 @@
     if (recHist) return;
     try { history.pushState({ rec: 1 }, '', location.href); recHist = true; } catch (e) { /* ignore */ }
   }
-  window.addEventListener('popstate', () => {
+  function backPause() {
+    if (!recorder || recBusy) return false;
+    recorder.viaBack = true;
+    stopRec(true);
+    return true;
+  }
+  window.addEventListener('popstate', () => { // בדפדפן
     if (!recHist) return;
     recHist = false;
-    if (recorder) { stopRec(true); toast('ההקלטה הושהתה ונשמרה ✓ (חזרה שוב = יציאה מהאפליקציה)'); }
+    backPause();
   });
+  // באפליקציה לאנדרואיד: MainActivity שואלת את זה בלחיצה על "חזרה" (true = טופל, לא יוצאים)
+  window.__appBack = () => backPause();
   // חלק נגמר: מאחדים את הקול שלו. ואם זה הסוף (עצירה / תקלה): משחררים את המיקרופון
   async function finishPart(R) {
     if (R.done) return;
@@ -6986,7 +6997,7 @@
     if (!last) return;
     recBusy = false;
     updateRecUI();
-    if (pause) { if (R.pausing) toast('ההקלטה הושהתה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); else toast('ההקלטה נעצרה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); }
+    if (pause) { if (R.viaBack) toast('ההקלטה הושהתה ונשמרה ✓ ▶ ליד המיקרופון = המשך. חזרה שוב = יציאה'); else if (R.pausing) toast('ההקלטה הושהתה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); else toast('ההקלטה נעצרה ונשמרה ✓ ▶ ליד המיקרופון = המשך'); }
     else toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע');
   }
   recBtn.addEventListener('click', () => {
@@ -7199,10 +7210,10 @@
   recDlg.addEventListener('pointerdown', (e) => { if (e.target === recDlg) closeRecList(); });
   plList.addEventListener('click', () => recListMenu());
   // מחיקה עם אישור (אחת או כמה). הכתב נשאר; הקול נמחק לגמרי
-  async function deleteRecs(nb, metas) {
+  async function deleteRecs(nb, metas, grpLabel) { // grpLabel = מוחקים הקלטה שלמה (כל החלקים) מהספרייה
     metas = metas.filter((m) => !(recorder && recorder.meta.id === m.id));
     if (!metas.length) return;
-    const title = metas.length === 1
+    const title = grpLabel ? 'למחוק את ההקלטה?\n' + grpLabel + '\nכולל התמלול והסיכומים שלה. הכתב נשאר. אי אפשר להחזיר.' : metas.length === 1
       ? 'למחוק את ההקלטה?\n' + recLabel(nb, metas[0]) + '\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.'
       : 'למחוק ' + metas.length + ' הקלטות?\nהכתב נשאר. אי אפשר להחזיר את ההקלטות.';
     if (!await dialog({ title, ok: 'מחיקה', danger: true })) return;
@@ -7210,6 +7221,7 @@
     if (play && ids.has(play.meta.id)) closePlayer();
     nb.recs = (nb.recs || []).filter((m) => !ids.has(m.id));
     if (!nb.recs.length) delete nb.recs;
+    if (recPaused && recPaused.nb === nb && !(nb.recs || []).some((m) => (m.grp || m.id) === recPaused.grp)) { recPaused = null; updateRecUI(); }
     nb.updated = Date.now();
     saveRec('notebooks', nb);
     persist(async () => {
@@ -7220,7 +7232,8 @@
     if (play) updatePlayerUI();
     renderRecList();
     if (trView && trView.nb === nb) renderTr();
-    toast(metas.length === 1 ? 'ההקלטה נמחקה' : metas.length + ' הקלטות נמחקו');
+    if (!library.hidden && libView === 'recs') renderLibrary();
+    toast(metas.length === 1 || grpLabel ? 'ההקלטה נמחקה' : metas.length + ' הקלטות נמחקו');
   }
 
   // ===================== תמלול (Gemini) =====================
@@ -7231,7 +7244,8 @@
     'תמלל אותה מילה במילה, בשפה שבה דיברו, בלי לתרגם, בלי לסכם ובלי להוסיף הערות. ' +
     'חלק לקטעים קצרים (משפט עד כמה משפטים, בערך כל 10 עד 40 שניות). לכל קטע: time = זמן ההתחלה מתחילת הקובץ בפורמט MM:SS, ' +
     'ו-text = מה שנאמר. מילה שלא ברורה: [לא ברור]. שקט ארוך או רעש: לדלג. נוסחאות: בטקסט רגיל (², √, ×), בלי LaTeX. ' +
-    'בנוסף, title = כותרת קצרה בעברית (2 עד 8 מילים) לנושא ההקלטה. אם יש כמה נושאים, כותרת שמסכמת אותם, למשל "נושא א · נושא ב".';
+    'בנוסף, title = כותרת בעברית לנושאי ההקלטה: הנושאים העיקריים שנלמדו (1 עד 4), כל אחד בכמה מילים, מופרדים ב-" · ", ' +
+    'למשל "גבולות · רציפות · משפט ערך הביניים". אם יש רק נושא אחד, כותרת אחת. לא רק הנושא הראשון.';
   const TR_SCHEMA = { type: 'OBJECT', properties: {
     title: { type: 'STRING' },
     segs: { type: 'ARRAY', items: { type: 'OBJECT', properties: { time: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['time', 'text'] } },
@@ -7242,7 +7256,7 @@
     if (g[0].title) return g[0].title;
     const ts = [];
     for (const m of g) { const t = m.tr && m.tr.title; if (t && !ts.includes(t)) ts.push(t); }
-    return ts.slice(0, 3).join(' · ');
+    return ts.join(' · ').slice(0, 160);
   }
   // שורה ראשונה של סיכום: "# כותרת"
   function sumHead(text) {
@@ -7479,7 +7493,8 @@
     'חבר אותן לסיכום אחד: לפי נושאים ולא לפי הקלטות, חבר בין דברים שקשורים זה לזה גם אם נאמרו בהקלטות שונות, ' +
     'וציין ליד כל נושא מאיפה הוא (למשל "הקלטה 2, 12:30"). אם יש סתירה בין הקלטות, ציין אותה. ';
   const SUM_TITLE = { a: 'סיכום (רק מההרצאה)', b: 'סיכום מורחב (עם תוספות של Gemini)' };
-  const SUM_HEAD = ' השורה הראשונה של התשובה: "# " ואחריה כותרת קצרה (2 עד 8 מילים) שמסכמת את התוכן. אם יש כמה נושאים, כותרת שמסכמת אותם, למשל "נושא א · נושא ב".';
+  const SUM_HEAD = ' השורה הראשונה של התשובה: "# " ואחריה הנושאים העיקריים (1 עד 4, כל אחד בכמה מילים) מופרדים ב-" · ", ' +
+    'למשל "# גבולות · רציפות · משפט ערך הביניים". אם יש רק נושא אחד, כותרת אחת. לא רק הנושא הראשון.';
   let summing = false;
   // items = [{ nb, g }] (אפשר ממחברות שונות). סיכום משותף נשמר במחברת של ההקלטה הראשונה
   async function summarizeItems(items, kind, fresh) {
@@ -7512,7 +7527,7 @@
         store[kind] = text;
       } else {
         groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
-        if (!grpTopic(groups[0]) && sumHead(text)) groups[0][0].title = sumHead(text); // הקלטה בלי כותרת (תומללה לפני שהייתה כותרת)
+        if (sumHead(text)) groups[0][0].title = sumHead(text); // הסיכום רואה את כל ההקלטה: הכותרת שלו גוברת על כותרות החלקים
       }
       holder.updated = Date.now();
       saveRec('notebooks', holder);
@@ -7670,7 +7685,13 @@
               { label: 'סיכום (רק מההרצאה)' + (s.a ? ' ✓' : ''), value: 'a' }, { label: 'סיכום מורחב (עם תוספות)' + (s.b ? ' ✓' : ''), value: 'b' }] });
             if (kind === 'a' || kind === 'b') summarizeItems([{ nb, g }], kind);
           });
-          row.append(cb, pb, info2, sbtn);
+          const dbtn = document.createElement('button');
+          dbtn.className = 'rec-del';
+          dbtn.disabled = live || (recPaused && recPaused.grp === (first.grp || first.id));
+          dbtn.setAttribute('aria-label', 'מחיקת ההקלטה');
+          dbtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.del + '"/></svg>';
+          dbtn.addEventListener('click', () => deleteRecs(nb, g.slice(), nb.name + ' · ' + recDisp(nb, g) + ' · ' + fmtTime(dur)));
+          row.append(cb, pb, info2, sbtn, dbtn);
           box.appendChild(row);
         }
         libBody.appendChild(box);
