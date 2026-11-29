@@ -2993,7 +2993,12 @@
   const nbCountText = (n) => (n === 0 ? 'אין מחברות' : n === 1 ? 'מחברת אחת' : n + ' מחברות');
   function sortItems(list, isFolder) {
     const k = settings.libSort;
-    if (k === 'name' || (isFolder && k === 'updated')) return list.sort(byName);
+    if (isFolder) { // תיקיות: קודם הסדר שנקבע בגרירה, ומה שלא סודר לפי המיון הרגיל
+      list.sort(k === 'created' ? (a, b) => (b.created || 0) - (a.created || 0) : byName);
+      const ord = (f) => (Number.isFinite(f.order) ? f.order : 1e9);
+      return list.sort((a, b) => ord(a) - ord(b));
+    }
+    if (k === 'name') return list.sort(byName);
     if (k === 'created') return list.sort((a, b) => (b.created || 0) - (a.created || 0));
     return list.sort(byUpdated);
   }
@@ -3077,7 +3082,9 @@
         c.className = 'cnt';
         c.textContent = aliveFolders().filter((x) => x.parent === f.id).length + aliveNbs().filter((x) => x.parent === f.id).length;
         b.append(dot, nm, c);
-        attachPress(b, () => go('folder', f.id), (a) => folderMenu(f, a)); // לחיצה ארוכה: מחיקה, שינוי שם ועוד
+        // לחיצה ארוכה ושחרור = תפריט (מחיקה, שינוי שם ועוד); לחיצה ארוכה וגרירה = שינוי סדר
+        b.dataset.fid = f.id;
+        attachSideDrag(b, f);
         tree.appendChild(b);
         if (depth < 6) walk(f.id, depth + 1);
       }
@@ -3098,6 +3105,69 @@
     }
   }
   library.querySelectorAll('.nav[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+
+  // סרגל הצד: הקשה = פתיחת התיקייה; לחיצה ארוכה = מצב גרירה. גרירה ושחרור = סדר חדש (בין תיקיות באותה רמה);
+  // שחרור בלי גרירה = התפריט של התיקייה.
+  function attachSideDrag(el, f) {
+    let timer = 0, drag = false, fired = false, sx = 0, sy = 0, moved = false, pid = -1;
+    const sibs = () => sortItems(aliveFolders().filter((x) => x.parent === f.parent), true);
+    const sibEls = () => sibs().map((x) => $('#sideTree').querySelector('[data-fid="' + x.id + '"]')).filter(Boolean);
+    const clearMarks = () => { for (const s of sibEls()) s.style.boxShadow = ''; };
+    const targetIndex = (y) => { // לאיזה מקום ייכנס (בין האחים, בלי התיקייה עצמה)
+      let i = 0;
+      for (const s of sibEls()) { if (s === el) continue; const r = s.getBoundingClientRect(); if (y > r.top + r.height / 2) i++; }
+      return i;
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      el.classList.remove('pressed');
+      el.style.transform = ''; el.style.position = ''; el.style.zIndex = ''; el.style.background = '';
+      clearMarks();
+    };
+    el.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false }); // בזמן גרירה הסרגל לא נגלל
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      fired = false; drag = false; moved = false; sx = e.clientX; sy = e.clientY; pid = e.pointerId;
+      el.classList.add('pressed');
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        fired = true; drag = true;
+        el.classList.remove('pressed');
+        if (navigator.vibrate) navigator.vibrate(15);
+        try { el.setPointerCapture(pid); } catch (err) { /* ignore */ }
+        el.style.position = 'relative'; el.style.zIndex = '2'; el.style.background = 'var(--accent-soft)';
+      }, 480);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag) { if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) stop(); return; }
+      const dy = e.clientY - sy;
+      if (Math.abs(dy) > 8) moved = true;
+      el.style.transform = 'translateY(' + dy + 'px)';
+      // קו שמראה לאן היא תיכנס
+      clearMarks();
+      const others = sibEls().filter((s) => s !== el), i = targetIndex(e.clientY);
+      if (moved && others.length) {
+        if (i < others.length) others[i].style.boxShadow = 'inset 0 3px 0 var(--accent)';
+        else others[others.length - 1].style.boxShadow = 'inset 0 -3px 0 var(--accent)';
+      }
+    });
+    const up = (e, cancel) => {
+      const wasDrag = drag;
+      drag = false;
+      const i = wasDrag && moved && !cancel ? targetIndex(e.clientY) : -1;
+      stop();
+      if (!wasDrag) return;
+      if (i < 0) { if (!cancel) folderMenu(f, el); return; } // שחרור בלי גרירה: תפריט
+      const list = sibs().filter((x) => x !== f);
+      list.splice(i, 0, f);
+      list.forEach((x, n) => { if (x.order !== n) { x.order = n; saveRec('folders', x); } });
+      renderLibrary();
+    };
+    el.addEventListener('pointerup', (e) => up(e, false));
+    el.addEventListener('pointercancel', (e) => up(e, true));
+    el.addEventListener('click', () => { if (fired) { fired = false; return; } go('folder', f.id); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!fired) { stop(); fired = true; folderMenu(f, el); } });
+  }
 
   // ----- כותרת, חיפוש, מיון -----
   function renderHead() {
@@ -3342,8 +3412,13 @@
     } else {
       const st = row('מחובר' + (d.email ? ': ' + d.email : '') + (scriptCfg() ? ' · חיבור קבוע' : ''), driveStatusText(), pill('גיבוי עכשיו', () => driveNow()));
       if (drv.state === 'auth' || drv.state === 'retry') { st.querySelector('.sub').style.color = '#c62828'; st.firstChild.onclick = driveTapNote; }
+      const asw = document.createElement('button');
+      asw.className = 'switch' + (d.manual ? '' : ' on');
+      asw.setAttribute('aria-label', 'גיבוי אוטומטי');
+      asw.addEventListener('click', () => { d.manual = !d.manual; saveSettings(); renderLibrary(); if (!d.manual) driveAuto(true); });
       card([
         st,
+        row('גיבוי אוטומטי', d.manual ? 'כבוי: מגבים רק בלחיצה על "גיבוי עכשיו"' : 'כשיש שינויים, ובכל פתיחה של הספרייה', asw),
         row('שחזור מגיבוי ב-Drive', 'מוסיף מהגיבוי, לא מוחק את מה שכבר כאן', pill('בחירה', driveRestore)),
         ...(scriptCfg() ? [] : [row('חיבור קבוע (בלי להתחבר שוב)', 'הדבקת קוד החיבור מהסקריפט שלי ב-Google', pill('הדבקת קוד', drivePasteLink))]),
         row('ניתוק מ-Google Drive', 'הגיבוי האוטומטי ייפסק', pill('ניתוק', driveDisconnect)),
@@ -3351,7 +3426,7 @@
       const n2 = document.createElement('div');
       n2.className = 'lib-empty';
       n2.style.padding = '18px 4px'; n2.style.textAlign = 'right'; n2.style.fontSize = '14px';
-      n2.textContent = 'גיבוי אוטומטי כשיש שינויים (עד פעם ב-10 דקות, רק כשלא כותבים), ובכל פתיחה של הספרייה. בלי אינטרנט הגיבוי נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.';
+      n2.textContent = d.manual ? 'הגיבוי האוטומטי כבוי. בלי אינטרנט, גיבוי שנעשה בלחיצה נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.' : 'גיבוי אוטומטי כשיש שינויים (עד פעם ב-10 דקות, רק כשלא כותבים), ובכל פתיחה של הספרייה. בלי אינטרנט הגיבוי נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.';
       libBody.appendChild(n2);
     }
   }
@@ -3639,7 +3714,7 @@
       parts.push(']}');
       const blob = new Blob(parts, { type: 'application/json' });
       // בדיקה: קוראים את הקובץ בחזרה ומוודאים שהכול שם
-      const back = validateBackup(JSON.parse(await blob.text()));
+      const back = validateBackup(await parseBackupOffThread(blob));
       if (!back || back.nbs.length !== nbs.length || back.folders.length !== folders.length || back.recs.length !== count ||
         back.imgs.length !== icount || back.files.length !== fcount ||
         back.nbs.some((n, i) => n.name !== nbs[i].name || n.pages.length !== nbs[i].pages.length)) throw new Error('verify');
@@ -3650,6 +3725,27 @@
   // ----- שחזור: קודם בודקים את כל הקובץ, ורק אז כותבים (בפעולה אחת) -----
   const STROKE_TYPES = ['felt', 'fountain', 'brush', 'pencil', 'hl'];
   const str = (v, def) => (v === undefined || v === null ? def : String(v)).slice(0, 200);
+  // בדיקת הגיבוי ב-Worker (ברקע): קריאת ה-JSON ופענוח כל ה-base64 של PDF ותמונות כבדים, ובמסך הראשי זה תוקע.
+  // ה-Worker בודק שה-base64 תקין ומחזיר את הגיבוי בלי התוכן הכבד, וכאן רצה אותה בדיקת מבנה כמו קודם.
+  const PARSE_SRC = 'onmessage=async(e)=>{try{const d=JSON.parse(await e.data.text());' +
+    'for(const x of [].concat(d.images||[],d.files||[])){if(x&&typeof x.data==="string"){atob(x.data);x.data="";}}' +
+    'postMessage({d});}catch(err){postMessage({bad:1});}};';
+  async function parseBackupOffThread(blob) {
+    let w = null, url = '';
+    try {
+      url = URL.createObjectURL(new Blob([PARSE_SRC], { type: 'text/javascript' }));
+      w = new Worker(url);
+    } catch (e) { if (url) URL.revokeObjectURL(url); return JSON.parse(await blob.text()); } // אין Worker: כמו קודם
+    try {
+      return await new Promise((res, rej) => {
+        w.onmessage = (e) => res(e.data.bad ? null : e.data.d);
+        w.onerror = (e) => rej(e);
+        w.postMessage(blob);
+      });
+    } catch (e) {
+      return JSON.parse(await blob.text());
+    } finally { w.terminate(); URL.revokeObjectURL(url); }
+  }
   function blobB64(b) {
     return new Promise((res, rej) => {
       const r = new FileReader();
@@ -3691,6 +3787,7 @@
       if (!f || typeof f.id !== 'string' || !f.id) return null;
       const r = { id: f.id, name: str(f.name, 'תיקייה'), parent: typeof f.parent === 'string' ? f.parent : '', created: +f.created || Date.now() };
       if (typeof f.color === 'string') r.color = f.color;
+      if (fin(f.order)) r.order = f.order; // סדר ידני (גרירה בסרגל הצד)
       r.trashed = +f.trashed || 0;
       folders.push(r);
     }
@@ -4037,6 +4134,7 @@
   // soon = פתיחת הספרייה (מספיקה דקה מהגיבוי הקודם)
   async function driveAuto(soon) {
     if (!settings.drive.on || !DRIVE_CLIENT_ID || drv.busy || backupBusy) return;
+    if (settings.drive.manual) { driveFlush(); return; } // גיבוי אוטומטי כבוי: רק מעלים מה שכבר ממתין (גיבוי שנעשה בלחיצה)
     try {
       const pending = await DB.getFile(OUTBOX);
       if (!pending && libSig() !== settings.drive.sig && Date.now() - drv.lastQ > (soon ? 60e3 : DRIVE_EVERY)) {
@@ -4055,7 +4153,7 @@
     if (!settings.drive.on || !DRIVE_CLIENT_ID || !navigator.onLine) return;
     if (scriptCfg()) { driveAuto(true); return; } // חיבור קבוע: אין חלון התחברות
     if (!window.google) loadGis().catch(() => {}); // טוען מראש, כדי שחלון ההתחברות ייפתח מיד בהקשה הבאה
-    const want = drv.state === 'auth' || drv.state === 'retry' || libSig() !== settings.drive.sig;
+    const want = drv.state === 'auth' || drv.state === 'retry' || (!settings.drive.manual && libSig() !== settings.drive.sig);
     if (want && !tokenOk() && window.google && google.accounts) signIn('').then(() => driveAuto(true), () => { drv.state = 'auth'; refreshDriveUI(); });
     else driveAuto(true);
   }
