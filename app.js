@@ -4318,6 +4318,11 @@
           });
         if (rs.length) r.recs = rs;
       }
+      if (Array.isArray(nb.msum)) { // סיכומים משותפים של כמה הקלטות
+        const ms = nb.msum.filter((x) => x && Array.isArray(x.ids) && x.ids.every((id) => typeof id === 'string') && (typeof x.a === 'string' || typeof x.b === 'string'))
+          .map((x) => Object.assign({ ids: x.ids.slice() }, typeof x.a === 'string' ? { a: x.a } : {}, typeof x.b === 'string' ? { b: x.b } : {}));
+        if (ms.length) r.msum = ms;
+      }
       r.trashed = +nb.trashed || 0; // תמיד נקבע: מחברת שנמצאת כאן בסל חוזרת מהסל לפי הגיבוי
       nbs.push(r);
     }
@@ -5630,7 +5635,7 @@
   };
   // חלק נגמר: ממשיכים לבד לחלק הבא של אותה הקלטה
   audio.addEventListener('ended', () => {
-    if (!play) return;
+    if (!play || segPlay || Date.now() - segStopAt < 1500) return; // רמקול של קטע: לא ממשיכים לחלק הבא
     const g = recGroups(play.nb).find((x) => x.includes(play.meta));
     const next = g && g[g.indexOf(play.meta) + 1];
     if (next && !(recorder && recorder.meta.id === next.id)) openPlayer(play.nb, next, 0, true);
@@ -5691,6 +5696,10 @@
     });
     const n = recChecked.size, selectable = list.filter((m) => !(recorder && recorder.meta.id === m.id));
     recDelSel.disabled = !n;
+    const ng = recGroups(nb).filter((g) => g.some((m) => recChecked.has(m.id))).length;
+    $('#recSumSel').disabled = ng < 2;
+    $('#recSumSel').textContent = ng >= 2 ? 'סיכום משותף (' + ng + ')' : 'סיכום משותף';
+    $('#recSumSel').hidden = recGroups(nb).length < 2;
     recDelSel.textContent = n ? 'מחיקת הנבחרות (' + n + ')' : 'מחיקת הנבחרות';
     recSelAll.textContent = n && n === selectable.length ? 'ביטול הבחירה' : 'בחירת הכול';
     recSelAll.hidden = selectable.length < 2;
@@ -5881,19 +5890,26 @@
       if (g.length > 1) { const h = document.createElement('h4'); h.textContent = 'חלק ' + (i + 1) + '/' + g.length; trBody.appendChild(h); }
       const off = (m.start - t0) / 1000;
       if (m.tr) {
-        for (const [s, t] of m.tr.segs) {
+        m.tr.segs.forEach(([s, t], si) => {
           const row = document.createElement('div');
           row.className = 'tr-seg';
           const b = document.createElement('button');
           b.className = 'tr-time';
           b.textContent = fmtMs(off + s);
-          b.title = 'ניגון מכאן';
+          b.title = 'ניגון מכאן (סוגר את החלון)';
           b.addEventListener('click', () => { closeTr(); openPlayer(nb, m, Math.max(0, s - 1), true); });
+          const spk = document.createElement('button');
+          spk.className = 'tr-spk';
+          spk.dataset.k = m.id + '|' + si;
+          spk.setAttribute('aria-label', 'השמעת הקטע');
+          spk.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>';
+          spk.addEventListener('click', () => playSeg(nb, m, si));
           const p = document.createElement('span');
           p.textContent = t;
-          row.append(b, p);
+          row.append(b, spk, p);
           trBody.appendChild(row);
-        }
+        });
+        markSeg();
         return;
       }
       const st = trState.get(m.id), p = document.createElement('p');
@@ -5924,19 +5940,57 @@
     if (!trView) return;
     try { await navigator.clipboard.writeText(trText(trView.grp)); toast('התמלול הועתק'); } catch (e) { toast('לא הצלחתי להעתיק'); }
   });
+  // ----- רמקול ליד כל קטע: מנגן רק את הקטע (עד תחילת הקטע הבא), החלון נשאר פתוח -----
+  let segPlay = null; // { id, i, end }
+  function markSeg() {
+    for (const b of trBody.querySelectorAll('.tr-spk')) b.classList.toggle('on', !!segPlay && b.dataset.k === segPlay.id + '|' + segPlay.i);
+  }
+  async function playSeg(nb, m, i) {
+    if (segPlay && segPlay.id === m.id && segPlay.i === i && !audio.paused) { audio.pause(); return; }
+    const segs = m.tr.segs, s = segs[i][0], end = i + 1 < segs.length ? segs[i + 1][0] + 0.3 : Infinity;
+    segPlay = null;
+    await openPlayer(nb, m, Math.max(0, s - 0.3), true); // (מעבר להקלטה אחרת עוצר את הקודמת; לכן segPlay נקבע אחרי)
+    if (play && play.meta.id === m.id) segPlay = { id: m.id, i, end };
+    markSeg();
+  }
+  let segStopAt = 0;
+  const segStop = () => { segPlay = null; segStopAt = Date.now(); markSeg(); };
+  audio.addEventListener('timeupdate', () => {
+    if (segPlay && play && play.meta.id === segPlay.id && audio.currentTime >= segPlay.end) { audio.pause(); segStop(); }
+  });
+  audio.addEventListener('pause', () => { if (segPlay) segStop(); });
+
+  // ----- סיכומים: של הקלטה אחת (נשמר ב-meta.sum של החלק הראשון), או של כמה יחד (nb.msum = [{ids, a, b}]) -----
+  const SUM_MULTI = 'אלה תמלולים של כמה הקלטות (למשל כמה שיעורים באותו קורס), לפי הסדר. ' +
+    'חבר אותן לסיכום אחד: לפי נושאים ולא לפי הקלטות, חבר בין דברים שקשורים זה לזה גם אם נאמרו בהקלטות שונות, ' +
+    'וציין ליד כל נושא מאיפה הוא (למשל "הקלטה 2, 12:30"). אם יש סתירה בין הקלטות, ציין אותה. ';
+  const SUM_TITLE = { a: 'סיכום (רק מההרצאה)', b: 'סיכום מורחב (עם תוספות של Gemini)' };
   let summing = false;
-  async function summarize(kind, fresh) {
-    if (!trView || summing) return;
-    const { nb, grp } = trView, first = grp[0];
-    const title = kind === 'a' ? 'סיכום (רק מההרצאה)' : 'סיכום מורחב (עם תוספות של Gemini)';
-    const again = () => summarize(kind, true);
-    if (!fresh && first.sum && first.sum[kind]) { aiShow(title, first.sum[kind], null, again, 'סיכום מחדש'); return; }
+  async function summarizeGroups(nb, groups, kind, fresh) {
+    if (summing || !groups.length) return;
+    const multi = groups.length > 1;
+    const ids = groups.map((g) => g[0].id);
+    let store; // איפה נשמר
+    if (multi) {
+      nb.msum = (nb.msum || []).filter((x) => x && Array.isArray(x.ids));
+      store = nb.msum.find((x) => x.ids.length === ids.length && x.ids.every((id) => ids.includes(id)));
+    } else store = groups[0][0].sum;
+    const title = (multi ? groups.length + ' הקלטות · ' : '') + SUM_TITLE[kind];
+    const again = () => summarizeGroups(nb, groups, kind, true);
+    if (!fresh && store && store[kind]) { aiShow(title, store[kind], null, again, 'סיכום מחדש'); return; }
     summing = true;
     aiShow(title, null);
     const token = aiToken;
     try {
-      const text = await gemini({ contents: [{ role: 'user', parts: [{ text: (kind === 'a' ? SUM_A : SUM_B) + '\n\nהתמלול:\n' + trText(grp) }] }] }, 300000);
-      first.sum = Object.assign({}, first.sum, { [kind]: text });
+      const body = multi
+        ? groups.map((g) => '=== ' + recName(nb, g[0]).replace(/ · חלק.*$/, '') + ' (' + dayText(g[0].start) + ') ===\n' + trText(g)).join('\n\n')
+        : trText(groups[0]);
+      const prompt = (multi ? SUM_MULTI : '') + (kind === 'a' ? SUM_A : SUM_B) + '\n\n' + (multi ? 'התמלולים:\n' : 'התמלול:\n') + body;
+      const text = await gemini({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }, 300000);
+      if (multi) {
+        if (!store) { store = { ids }; nb.msum.push(store); }
+        store[kind] = text;
+      } else groups[0][0].sum = Object.assign({}, groups[0][0].sum, { [kind]: text });
       nb.updated = Date.now();
       saveRec('notebooks', nb);
       if (token === aiToken) aiShow(title, text, null, again, 'סיכום מחדש');
@@ -5945,8 +5999,20 @@
       if (token === aiToken) aiShow(title, null, aiErrText(e), again);
     } finally { summing = false; }
   }
-  $('#trSumA').addEventListener('click', () => summarize('a'));
-  $('#trSumB').addEventListener('click', () => summarize('b'));
+  $('#trSumA').addEventListener('click', () => { if (trView) summarizeGroups(trView.nb, [trView.grp], 'a'); });
+  $('#trSumB').addEventListener('click', () => { if (trView) summarizeGroups(trView.nb, [trView.grp], 'b'); });
+  // מחלון ההקלטות: סיכום משותף של ההקלטות המסומנות
+  $('#recSumSel').addEventListener('click', async () => {
+    const nb = recDlgNb;
+    if (!nb) return;
+    const groups = recGroups(nb).filter((g) => g.some((m) => recChecked.has(m.id)));
+    if (groups.length < 2) { toast('סמן לפחות שתי הקלטות'); return; }
+    const missing = groups.filter((g) => !g.every((m) => m.tr));
+    if (missing.length) { info('צריך קודם לתמלל: ' + missing.map((g) => recName(nb, g[0]).replace(/ · חלק.*$/, '')).join(', ') + '.'); return; }
+    const kind = await dialog({ title: 'סיכום משותף של ' + groups.length + ' הקלטות', list: [{ label: 'סיכום (רק מההרצאות)', value: 'a' }, { label: 'סיכום מורחב (עם תוספות)', value: 'b' }] });
+    if (kind !== 'a' && kind !== 'b') return;
+    summarizeGroups(nb, groups, kind);
+  });
 
   // ===================== הפעלה =====================
   inkDark = settings.dark;
