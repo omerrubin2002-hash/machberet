@@ -165,7 +165,7 @@
         t.onabort = () => rej(t.error);
       });
     }
-    const rec = (k) => ({ id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts });
+    const rec = (k) => ({ id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t });
     const store = (k) => (k.img ? 'images' : 'strokes');
     return {
       load: (page) => run('strokes', 'readonly', (s) => s('strokes').index('page').getAll(page)),
@@ -176,6 +176,8 @@
       putFile: (r) => run('files', 'readwrite', (s) => { s('files').put(r); }),
       fileIds: () => run('files', 'readonly', (s) => s('files').getAllKeys()),
       delFiles: (ids) => run('files', 'readwrite', (s) => ids.forEach((id) => s('files').delete(id))),
+      // שמירת קובץ ומחיקת החלקים שלו בפעולה אחת (איחוד הקלטה)
+      mergeFile: (r, delIds) => run('files', 'readwrite', (s) => { s('files').put(r); delIds.forEach((id) => s('files').delete(id)); }),
       putImgRecs: (list) => run('images', 'readwrite', (s) => list.forEach((r) => s('images').put(r))),
       all: (store) => run(store, 'readonly', (s) => s(store).getAll()),
       putRec: (store, r) => run(store, 'readwrite', (s) => { s(store).put(r); }),
@@ -322,7 +324,8 @@
       total = arc[n - 1];
     }
     const pad = rec.size * 1.5;
-    return { id: rec.id, page: rec.page, type, color: rec.color, size: rec.size, pts, n, arc, total, bbox: [x0 - pad, y0 - pad, x1 + pad, y1 + pad], path: null };
+    // t = מתי הקו נכתב (מילישניות), לניגון ההקלטה מהרגע הזה
+    return { id: rec.id, page: rec.page, type, color: rec.color, size: rec.size, t: rec.t, pts, n, arc, total, bbox: [x0 - pad, y0 - pad, x1 + pad, y1 + pad], path: null };
   }
 
   // ===================== תמונות =====================
@@ -1057,7 +1060,7 @@
   // נשמר במאגר files בשם 'undo:<עמוד>'. נמחק כשהעמוד נמחק סופית (gcFiles).
   const UNDO_KEEP = 50;
   const undoItem = (k) => (k.img ? Object.assign(imgRec(k), { img: true })
-    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts });
+    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t });
   const undoBack = (r) => (r.img ? makeImg(r) : makeStroke(r));
   let undoTimer = 0, undoPid = null;
   function saveUndoSoon() {
@@ -1197,7 +1200,7 @@
       type: hl ? 'hl' : settings.penType, color: k.color,
       size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx],
       smart: hl && settings.hl.mode === 'smart',
-      hlPath: null, fast: false,
+      hlPath: null, fast: false, t: Date.now(),
     };
     addLivePoint(x, y, pressureOf(e));
     const p = new Path2D();
@@ -1237,13 +1240,13 @@
         const hits = scribbleHits(raw).filter((s) => s.type === 'hl'); // מדגש מוחק רק מדגש, לא כתב
         if (hits.length) { overlayDirty = true; clearOverlay(); commit({ add: [], remove: hits }); requestRender(); return; }
       }
-      const st = makeStroke({ id: newId(), page: curPage, type: 'hl', color: L.color, size: L.size, pts: Float32Array.from(L.smart ? smartPts(L) : L.pts) });
+      const st = makeStroke({ id: newId(), page: curPage, type: 'hl', color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.smart ? smartPts(L) : L.pts) });
       overlayDirty = true; clearOverlay();
       fillWorld(mctx, (st.path = buildPath(st)), st);
       commit({ add: [st], remove: [] }, true);
       return;
     }
-    const st = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, pts: Float32Array.from(L.pts) });
+    const st = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
     let p;
     if (st.type === 'brush' && st.total * 0.45 < brushTL(st.size)) p = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש
     else {
@@ -1323,7 +1326,7 @@
     if (cur.length) pieces.push(cur);
     if (!removedAny) return null;
     return pieces.filter((pc) => pc.length >= 6).map((pc) =>
-      makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, pts: Float32Array.from(pc) }));
+      makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(pc) }));
   }
 
   function eraseSeg(x1, y1, x2, y2) {
@@ -1537,7 +1540,7 @@
         cur.push(p[c], p[c + 1], p[c + 2]);
       }
       (curIn ? inRuns : outRuns).push(cur);
-      const mk = (pc) => makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, pts: Float32Array.from(pc) });
+      const mk = (pc) => makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(pc) });
       remove.push(st);
       for (const r of inRuns) items.push(mk(r));
       for (const r of outRuns) keep.push(mk(r));
@@ -1796,7 +1799,7 @@
     for (let i = 0; i < src.length; i += 3) {
       pts[i] = src[i] * T.k + T.tx; pts[i + 1] = src[i + 1] * T.k + T.ty; pts[i + 2] = src[i + 2];
     }
-    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, pts });
+    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, t: st.t, pts });
   }
   function endSelDrag() {
     const D = selDrag;
@@ -1864,7 +1867,7 @@
     if (!sel) return;
     const b = polyBox(sel.poly);
     clipboard = {
-      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, pts: Float32Array.from(st.pts) })),
+      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(st.pts) })),
       poly: sel.poly.slice(), cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2,
     };
   }
@@ -1940,7 +1943,7 @@
   function restyleSelection(patch) {
     if (!sel || busy()) return;
     const ink = sel.items.filter((st) => !st.img), imgs = sel.items.filter((st) => st.img);
-    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, pts: st.pts.slice() }));
+    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, pts: st.pts.slice() }));
     const action = { add: sel.keep.concat(changed), remove: sel.whole.filter((st) => !st.img).concat(sel.remove) };
     sel = makeSel(changed.concat(imgs), sel.poly);
     commit(action);
@@ -2058,7 +2061,7 @@
     const box = { cx: rtl ? x1 - W / 2 : x0 + W / 2, cy: y0 + H / 2, iw: W, ih: H };
     return makeImg({
       id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
-      ink: { text: texts.map((x) => x.t).join('\n'), lang, lines: texts.map((x) => ({ t: x.t, h: x.h, c: x.c || [x.t] })), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, pts: Array.from(st.pts) })) },
+      ink: { text: texts.map((x) => x.t).join('\n'), lang, lines: texts.map((x) => ({ t: x.t, h: x.h, c: x.c || [x.t] })), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, t: st.t, pts: Array.from(st.pts) })) },
     });
   }
   // הצעות אחרות מהזיהוי: בוחרים שורה (אם יש כמה) ואז נוסח; הטקסט מתחלף באותו מקום, גודל וזווית
@@ -2089,7 +2092,7 @@
     if (busy()) return;
     try {
       const k = im.ink, b = k.box;
-      const strokes = k.strokes.map((r) => makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size, pts: r.pts }));
+      const strokes = k.strokes.map((r) => makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size, t: r.t, pts: r.pts }));
       const lines = k.lines.map((l, j) => ({ t: j === i ? t : l.t, h: l.h, c: l.c }));
       const n = await textImage(lines, strokes, k.lang || 'he'), nb = n.ink.box;
       const sx = im.iw / b.iw, sy = im.ih / b.ih, a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
@@ -2113,7 +2116,7 @@
         const lx = (p[i] - b.cx) * sx, ly = (p[i + 1] - b.cy) * sy;
         p[i] = im.cx + lx * cs - ly * sn; p[i + 1] = im.cy + lx * sn + ly * cs;
       }
-      return makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size * Math.sqrt(sx * sy), pts: p });
+      return makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size * Math.sqrt(sx * sy), t: r.t, pts: p });
     });
     clearSelection();
     commit({ add: back, remove: [im] });
@@ -2284,6 +2287,8 @@
       if (T.max === 2) undo(); else redo();
       return;
     }
+    // הקשה באצבע אחת על כתב שנכתב בזמן הקלטה: ניגון מהרגע שבו נכתב
+    if (T && !T.invalid && !T.moved && T.max === 1 && !g.pinched && !sel && performance.now() - T.start < TAP_MS) audioTap(t.x, t.y);
     if (g.frozen) { followScroll(); requestRender(); return; }
     if (g.pull) {
       if (!sel) { overlayDirty = true; clearOverlay(); }
@@ -2902,6 +2907,7 @@
     sort: 'M7 5v14 M4 16l3 3 3-3 M17 19V5 M14 8l3-3 3 3',
     down: 'M12 5v14 M6 13l6 6 6-6',
     pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h4',
+    play: 'M8 5.5v13l10.5-6.5z',
   };
   const popMenuEl = $('#popMenu');
   let popResolve = null;
@@ -2990,6 +2996,7 @@
     flushLive();
     clearSelection();
     saveCurThumb();
+    recOnOpen(nbId);
     const tok = ++loadToken;
     loading = true;
     others.clear();
@@ -3858,13 +3865,18 @@
   }
   // קובצי PDF שאף עמוד (גם בסל) כבר לא משתמש בהם נמחקים
   function gcFiles() {
-    const used = new Set(), pids = new Set();
-    for (const nb of lib.notebooks.values()) for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
+    const used = new Set(), pids = new Set(), recIds = new Set();
+    for (const nb of lib.notebooks.values()) {
+      for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
+      for (const m of nb.recs || []) recIds.add(m.id);
+    }
     persist(async () => {
       const ids = (await DB.fileIds()).filter((id) => {
         const s = String(id);
         if (s.startsWith('outbox:')) return false;
         if (s.startsWith('undo:')) return !pids.has(s.slice(5)); // היסטוריית ביטול של עמוד שנמחק סופית
+        if (s.startsWith('recpart:')) return false; // הקלטה באמצע (או שלא אוחדה): מטופל ב-recRecover
+        if (s.startsWith('rec:')) return !recIds.has(s); // הקלטה של מחברת שנמחקה סופית
         return !used.has(id);
       });
       if (ids.length) await DB.delFiles(ids);
@@ -3884,12 +3896,21 @@
       if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
       pages.push(np);
       const src = await pageData(pg.id);
-      const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, pts: Float32Array.from(s.pts) }));
+      const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, pts: Float32Array.from(s.pts) }));
       if (recs.length) await persist(() => DB.putStrokeRecs(recs));
       const irecs = src.images.map((im) => Object.assign(imgRec(im), { id: newId(), page: np.id }));
       if (irecs.length) await persist(() => DB.putImgRecs(irecs));
     }
     const copy = { id: uid(), name: (nb.name + suffix).slice(0, 90), parent, cover: nb.cover, created: now, updated: now, pages, last: pages[0].id };
+    const recs = [];
+    for (const m of nb.recs || []) { // הקלטות: עותק של הקול, אותם זמנים (כדי שהקשה על הכתב תנגן גם בעותק)
+      const blob = await recBlob(m.id);
+      if (!blob) continue;
+      const nm = Object.assign({}, m, { id: 'rec:' + uid() });
+      await persist(() => DB.putFile({ id: nm.id, blob }));
+      recs.push(nm);
+    }
+    if (recs.length) copy.recs = recs;
     await persist(() => DB.putRec('notebooks', copy));
     lib.notebooks.set(copy.id, copy);
     return copy;
@@ -3987,7 +4008,7 @@
         for (const pg of nb.pages) {
           if (pg.bg) fileIds.add(pg.bg.file);
           for (const s of await DB.load(pg.id)) {
-            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, pts: Array.from(s.pts, r2) }));
+            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, pts: Array.from(s.pts, r2) }));
             count++;
           }
         }
@@ -4012,12 +4033,23 @@
         parts.push((fcount ? ',' : '') + JSON.stringify({ id, name: r.name || '', mime: r.blob.type || 'application/pdf', data: await blobB64(r.blob) }));
         fcount++;
       }
+      // הקלטות (גם הקלטה שעדיין פעילה: מה שנשמר עד עכשיו)
+      parts.push('],"audio":[');
+      let acount = 0;
+      for (const nb of nbs) {
+        for (const m of nb.recs || []) {
+          const b = await recBlob(m.id);
+          if (!b) continue;
+          parts.push((acount ? ',' : '') + JSON.stringify({ id: m.id, mime: b.type || m.mime || 'audio/webm', data: await blobB64(b) }));
+          acount++;
+        }
+      }
       parts.push(']}');
       const blob = new Blob(parts, { type: 'application/json' });
       // בדיקה: קוראים את הקובץ בחזרה ומוודאים שהכול שם
       const back = validateBackup(await parseBackupOffThread(blob));
       if (!back || back.nbs.length !== nbs.length || back.folders.length !== folders.length || back.recs.length !== count ||
-        back.imgs.length !== icount || back.files.length !== fcount ||
+        back.imgs.length !== icount || back.files.length !== fcount || back.auds.length !== acount ||
         back.nbs.some((n, i) => n.name !== nbs[i].name || n.pages.length !== nbs[i].pages.length)) throw new Error('verify');
       return { blob, name };
     }
@@ -4029,7 +4061,7 @@
   // בדיקת הגיבוי ב-Worker (ברקע): קריאת ה-JSON ופענוח כל ה-base64 של PDF ותמונות כבדים, ובמסך הראשי זה תוקע.
   // ה-Worker בודק שה-base64 תקין ומחזיר את הגיבוי בלי התוכן הכבד, וכאן רצה אותה בדיקת מבנה כמו קודם.
   const PARSE_SRC = 'onmessage=async(e)=>{try{const d=JSON.parse(await e.data.text());' +
-    'for(const x of [].concat(d.images||[],d.files||[])){if(x&&typeof x.data==="string"){atob(x.data);x.data="";}}' +
+    'for(const x of [].concat(d.images||[],d.files||[],d.audio||[])){if(x&&typeof x.data==="string"){atob(x.data);x.data="";}}' +
     'postMessage({d});}catch(err){postMessage({bad:1});}};';
   async function parseBackupOffThread(blob) {
     let w = null, url = '';
@@ -4065,8 +4097,13 @@
     if (!data || data.app !== 'machberet' || !Array.isArray(data.notebooks) || !Array.isArray(data.strokes)) return null;
     if (data.folders !== undefined && !Array.isArray(data.folders)) return null;
     if ((data.images !== undefined && !Array.isArray(data.images)) || (data.files !== undefined && !Array.isArray(data.files))) return null;
-    const folders = [], nbs = [], recs = [], pages = [], imgs = [], files = [];
+    if (data.audio !== undefined && !Array.isArray(data.audio)) return null;
+    const folders = [], nbs = [], recs = [], pages = [], imgs = [], files = [], auds = [];
     try {
+      for (const a of data.audio || []) {
+        if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:') || typeof a.data !== 'string') return null;
+        auds.push({ id: a.id, name: '', blob: b64Blob(a.data, typeof a.mime === 'string' ? a.mime : 'audio/webm') });
+      }
       for (const f of data.files || []) {
         if (!f || typeof f.id !== 'string' || !f.id || typeof f.data !== 'string') return null;
         files.push({ id: f.id, name: str(f.name, ''), blob: b64Blob(f.data, typeof f.mime === 'string' ? f.mime : 'application/pdf') });
@@ -4116,6 +4153,11 @@
         last: typeof nb.last === 'string' ? nb.last : ps[0].id,
       };
       if (typeof nb.cover === 'string') r.cover = nb.cover;
+      if (Array.isArray(nb.recs)) { // הקלטות: רק הפרטים (הקול עצמו ב-audio)
+        const rs = nb.recs.filter((m) => m && typeof m.id === 'string' && m.id.startsWith('rec:') && fin(m.start) && fin(m.dur))
+          .map((m) => ({ id: m.id, start: m.start, dur: Math.max(0, m.dur), mime: str(m.mime, 'audio/webm') }));
+        if (rs.length) r.recs = rs;
+      }
       r.trashed = +nb.trashed || 0; // תמיד נקבע: מחברת שנמצאת כאן בסל חוזרת מהסל לפי הגיבוי
       nbs.push(r);
     }
@@ -4123,9 +4165,11 @@
       if (!s || typeof s.id !== 'number' || !isFinite(s.id) || typeof s.page !== 'string' || !Array.isArray(s.pts) ||
         s.pts.length < 3 || s.pts.length % 3) return null;
       for (const v of s.pts) if (typeof v !== 'number' || !isFinite(v)) return null;
-      recs.push({ id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) });
+      const r = { id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) };
+      if (fin(s.t)) r.t = s.t;
+      recs.push(r);
     }
-    return { folders, nbs, recs, pages, imgs, files };
+    return { folders, nbs, recs, pages, imgs, files, auds };
   }
   const restoreFile = $('#restoreFile');
   restoreFile.addEventListener('change', async () => {
@@ -4164,9 +4208,18 @@
     const nRecs = v.nbs.map((nb) => {
       const old = lib.notebooks.get(nb.id);
       const pages = nb.pages.concat(old ? old.pages.filter((p) => !nb.pages.some((q) => q.id === p.id)) : []);
-      return Object.assign({}, old || {}, nb, { pages, parent: nb.parent && known.has(nb.parent) ? nb.parent : '' });
+      const o = Object.assign({}, old || {}, nb, { pages, parent: nb.parent && known.has(nb.parent) ? nb.parent : '' });
+      // הקלטות: מה שבגיבוי + מה שהוקלט כאן ולא נמצא בגיבוי
+      const recs = (nb.recs || []).concat(old && old.recs ? old.recs.filter((m) => !(nb.recs || []).some((q) => q.id === m.id)) : []);
+      if (recs.length) o.recs = recs; else delete o.recs;
+      return o;
     });
-    await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files); // הכול או כלום
+    // הקלטה פעילה: הפרטים שלה ממשיכים להתעדכן באותו אובייקט
+    if (recorder) for (const n of nRecs) if (n.id === recorder.nb.id) n.recs = (n.recs || []).filter((m) => m.id !== recorder.meta.id).concat([recorder.meta]);
+    // קול של הקלטה שכבר קיים כאן (או שמוקלט עכשיו) לא מוחלף: הוא שלם לפחות כמו זה שבגיבוי
+    const haveIds = new Set((await DB.fileIds()).map(String));
+    const auds = v.auds.filter((a) => !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id));
+    await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds)); // הכול או כלום
     for (const f of v.files) pdfDocs.delete(f.id);
     for (const f of fRecs) { const o = lib.folders.get(f.id); if (o) Object.assign(o, f); else lib.folders.set(f.id, f); }
     for (const n of nRecs) { const o = lib.notebooks.get(n.id); if (o) Object.assign(o, n); else lib.notebooks.set(n.id, n); }
@@ -5128,6 +5181,7 @@
     else if (cmd === 'pdfAdd') pickPdf('append');
     else if (cmd === 'pdfInk') inkConvertNb();
     else if (cmd === 'pdfExport') exportPdfMenu();
+    else if (cmd === 'recs') recListMenu($('#more'));
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
@@ -5138,6 +5192,266 @@
       if (await dialog({ title: 'לנקות את כל הדף?\nאפשר להחזיר עם "ביטול".', ok: 'ניקוי' })) commit({ add: [], remove: strokes.concat(images) });
     }
   });
+
+  // ===================== הקלטה =====================
+  // הקלטה שייכת למחברת שבה התחילה: nb.recs = [{id, start, dur, mime}] (start = Date.now() בתחילת ההקלטה, dur במילישניות).
+  // הקול במאגר files: { id: 'rec:…', blob }. בזמן ההקלטה כל 5 שניות נשמר חלק ('recpart:<id>:<מספר>'),
+  // כך שגם אם האפליקציה נסגרת באמצע, מה שהוקלט עד אז לא הולך לאיבוד (מאוחד בפתיחה הבאה, recRecover).
+  // כל קו שומר מתי נכתב (t). הקשה באצבע על כתב = ניגון מהרגע שבו נכתב (קצת לפני).
+  const REC_SLICE = 5000, REC_LEAD = 1.5;
+  const recBtn = $('#recBtn'), recTime = $('#recTime'), player = $('#player');
+  const plPlay = $('#plPlay'), plSeek = $('#plSeek'), plTime = $('#plTime'), plDur = $('#plDur'), plList = $('#plList');
+  let recorder = null, recBusy = false, wakeLock = null;
+  const audio = new Audio();
+  audio.preload = 'auto';
+  let play = null; // { nb, meta, url }
+  const fmtTime = (sec) => {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = String(sec % 60).padStart(2, '0');
+    return h ? h + ':' + String(m).padStart(2, '0') + ':' + s : m + ':' + s;
+  };
+  const partPrefix = (id) => 'recpart:' + id + ':';
+
+  // הקול של הקלטה: הקובץ השלם, ואם עוד לא אוחד (הקלטה פעילה / נקטעה) מחברים את החלקים
+  async function recBlob(id) {
+    const r = await DB.getFile(id);
+    const keys = (await DB.fileIds()).map(String).filter((k) => k.startsWith(partPrefix(id))).sort();
+    if (!keys.length) return r && r.blob ? r.blob : null;
+    const parts = r && r.blob ? [r.blob] : [];
+    for (const k of keys) { const p = await DB.getFile(k); if (p && p.blob) parts.push(p.blob); }
+    return parts.length ? new Blob(parts, { type: (parts[parts.length - 1].type || 'audio/webm') }) : null;
+  }
+  // איחוד החלקים לקובץ אחד (בפעולה אחת: אם נכשל, החלקים נשארים)
+  async function mergeRec(id) {
+    const keys = (await DB.fileIds()).map(String).filter((k) => k.startsWith(partPrefix(id)));
+    if (!keys.length) return;
+    const blob = await recBlob(id);
+    if (blob) await DB.mergeFile({ id, blob }, keys);
+  }
+  // בפתיחה: הקלטה שנקטעה (האפליקציה נסגרה באמצע) מאוחדת ונשמרת
+  async function recRecover() {
+    try {
+      const keys = (await DB.fileIds()).map(String).filter((k) => k.startsWith('recpart:'));
+      const ids = new Set(keys.map((k) => k.slice(8, k.lastIndexOf(':'))));
+      for (const id of ids) {
+        if (recorder && recorder.meta.id === id) continue;
+        const nb = [...lib.notebooks.values()].find((n) => (n.recs || []).some((m) => m.id === id));
+        if (nb) { await persist(() => mergeRec(id)); nb.updated = Date.now(); saveRec('notebooks', nb); }
+        else await persist(() => DB.delFiles(keys.filter((k) => k.startsWith(partPrefix(id))))); // המחברת נמחקה סופית
+      }
+    } catch (err) { console.error(err); }
+  }
+
+  function updateRecUI() {
+    const on = !!recorder;
+    recBtn.classList.toggle('rec-on', on);
+    recBtn.disabled = recBusy;
+    recBtn.title = on ? 'עצירת ההקלטה' : 'הקלטה';
+    recTime.textContent = on ? fmtTime((Date.now() - recorder.meta.start) / 1000) : '';
+  }
+  async function keepAwake() {
+    try { if (recorder && navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* ignore */ }
+  }
+  async function startRec() {
+    if (recorder || recBusy || !curNb) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { info('המכשיר הזה לא תומך בהקלטה.'); return; }
+    recBusy = true; updateRecUI();
+    let stream = null, mr = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (err) {
+      console.error(err);
+      recBusy = false; updateRecUI();
+      info('אין גישה למיקרופון.\nצריך לאשר למחברת להשתמש במיקרופון (אם לא נשאלת: הגדרות הטאבלט ← אפליקציות ← המחברת שלי ← הרשאות ← מיקרופון).');
+      return;
+    }
+    const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+    try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, mime ? { mimeType: mime } : {})); }
+    catch (e) { try { mr = new MediaRecorder(stream); } catch (e2) { mr = null; } }
+    if (!mr) {
+      stream.getTracks().forEach((t) => t.stop());
+      recBusy = false; updateRecUI();
+      info('ההקלטה לא הצליחה להתחיל. נסה שוב.');
+      return;
+    }
+    const nb = curNb;
+    const meta = { id: 'rec:' + uid(), start: Date.now(), dur: 0, mime: mr.mimeType || mime || 'audio/webm' };
+    const R = { mr, stream, nb, meta, seq: 0, timer: 0 };
+    mr.ondataavailable = (e) => {
+      if (!e.data || !e.data.size) return;
+      const id = partPrefix(meta.id) + String(R.seq++).padStart(6, '0'), blob = e.data;
+      meta.dur = Date.now() - meta.start;
+      persist(() => DB.putFile({ id, blob }));
+      saveRec('notebooks', nb);
+    };
+    mr.onstop = () => finishRec(R);
+    mr.onerror = (e) => { console.error(e); try { if (mr.state !== 'inactive') mr.stop(); } catch (er) { finishRec(R); } };
+    try { mr.start(REC_SLICE); } catch (err) {
+      console.error(err);
+      stream.getTracks().forEach((t) => t.stop());
+      recBusy = false; updateRecUI();
+      info('ההקלטה לא הצליחה להתחיל. נסה שוב.');
+      return;
+    }
+    meta.start = Date.now();
+    nb.recs = (nb.recs || []).concat([meta]);
+    saveRec('notebooks', nb);
+    recorder = R;
+    recBusy = false;
+    R.timer = setInterval(updateRecUI, 1000);
+    updateRecUI();
+    keepAwake();
+    toast('מקליט… אפשר לכתוב במקביל');
+  }
+  function stopRec() {
+    const R = recorder;
+    if (!R || recBusy) return;
+    recBusy = true; updateRecUI();
+    try { R.mr.stop(); } catch (e) { finishRec(R); }
+  }
+  async function finishRec(R) {
+    if (R.done) return;
+    R.done = true;
+    clearInterval(R.timer);
+    R.stream.getTracks().forEach((t) => t.stop());
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    R.meta.dur = Math.max(R.meta.dur, Date.now() - R.meta.start);
+    R.nb.updated = Date.now();
+    saveRec('notebooks', R.nb);
+    try { await persist(() => mergeRec(R.meta.id)); } catch (err) { console.error(err); } // נכשל: החלקים נשארים ומאוחדים בפתיחה הבאה
+    if (recorder === R) recorder = null;
+    recBusy = false;
+    updateRecUI();
+    toast('ההקלטה נשמרה ✓ הקשה באצבע על מה שכתבת = ניגון מאותו רגע');
+  }
+  recBtn.addEventListener('click', () => { if (recorder) stopRec(); else startRec(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!recorder) return;
+    if (document.hidden) { try { recorder.mr.requestData(); } catch (e) { /* ignore */ } } // שומרים מיד את מה שהוקלט
+    else { keepAwake(); updateRecUI(); }
+  });
+  window.addEventListener('pagehide', () => { if (recorder) { try { recorder.mr.requestData(); } catch (e) { /* ignore */ } } });
+
+  // ----- ניגון -----
+  const recAt = (nb, t) => (nb.recs || []).find((m) => t >= m.start - 1000 && t <= m.start + m.dur + 3000);
+  function audioTap(cx, cy) {
+    const nb = curNb;
+    if (!nb || !nb.recs || !nb.recs.length || loading) return false;
+    const x = wx(cx), y = wy(cy), R = 14 / view.s;
+    let hit = null;
+    for (let i = strokes.length - 1; i >= 0 && !hit; i--) {
+      const st = strokes[i];
+      if (fin(st.t) && hitStrokeSeg(st, x, y, x, y, R)) { const m = recAt(nb, st.t); if (m) hit = { m, t: st.t }; }
+    }
+    if (!hit) { // טקסט שהומר מכתב יד: לפי הכתב המקורי
+      const im = imageAt(x, y);
+      const ts = im && im.ink ? im.ink.strokes.map((s) => s.t).filter(fin) : [];
+      for (const t of ts.sort((a, b) => a - b)) { const m = recAt(nb, t); if (m) { hit = { m, t }; break; } }
+    }
+    if (!hit) return false;
+    if (recorder && recorder.meta.id === hit.m.id) { toast('ההקלטה עדיין פעילה. עצור אותה כדי לנגן.'); return true; }
+    openPlayer(nb, hit.m, Math.max(0, (hit.t - hit.m.start) / 1000 - REC_LEAD), true);
+    return true;
+  }
+  const plTotal = () => (play ? (isFinite(audio.duration) && audio.duration > 0 ? audio.duration : play.meta.dur / 1000) : 0);
+  // קובץ מהקלטה בדפדפן לפעמים בלי אורך ידוע, ואז קפיצה לאמצע לא מדויקת: גורמים לו לקרוא את כל הקובץ פעם אחת
+  function audioReady() {
+    return new Promise((res) => {
+      let done = false;
+      const fin2 = () => { if (done) return; done = true; audio.removeEventListener('durationchange', check); audio.currentTime = 0; res(); };
+      const check = () => { if (isFinite(audio.duration)) fin2(); };
+      const go2 = () => {
+        if (isFinite(audio.duration)) { done = true; res(); return; }
+        audio.addEventListener('durationchange', check);
+        audio.currentTime = 1e7;
+        setTimeout(fin2, 2500);
+      };
+      if (audio.readyState >= 1) go2(); else audio.addEventListener('loadedmetadata', go2, { once: true });
+      audio.addEventListener('error', () => { if (!done) { done = true; res(); } }, { once: true });
+    });
+  }
+  async function openPlayer(nb, meta, sec, autoplay) {
+    if (!play || play.meta.id !== meta.id) {
+      closePlayer(true);
+      let blob = null;
+      try { blob = await recBlob(meta.id); } catch (err) { console.error(err); }
+      if (!blob) { toast('ההקלטה לא נמצאה'); return; }
+      play = { nb, meta, url: URL.createObjectURL(blob) };
+      audio.src = play.url;
+      player.hidden = false;
+      resize();
+      updatePlayerUI();
+      await audioReady();
+      if (!play || play.meta.id !== meta.id) return;
+    }
+    player.hidden = false;
+    audio.currentTime = Math.min(sec, Math.max(0, plTotal() - 0.2));
+    if (autoplay) audio.play().catch((err) => console.error(err));
+    updatePlayerUI();
+  }
+  function closePlayer(keepBar) {
+    audio.pause();
+    if (play) { URL.revokeObjectURL(play.url); play = null; }
+    audio.removeAttribute('src');
+    if (!keepBar && !player.hidden) { player.hidden = true; resize(); }
+  }
+  function recOnOpen(nbId) { if (play && play.nb.id !== nbId) closePlayer(); }
+  let seeking = false;
+  function updatePlayerUI() {
+    if (!play) return;
+    const tot = plTotal();
+    plPlay.classList.toggle('playing', !audio.paused);
+    plPlay.setAttribute('aria-label', audio.paused ? 'ניגון' : 'השהיה');
+    plTime.textContent = fmtTime(audio.currentTime);
+    plDur.textContent = fmtTime(tot);
+    if (!seeking) plSeek.value = tot ? Math.round(audio.currentTime / tot * 1000) : 0;
+    const list = play.nb.recs || [], i = list.findIndex((m) => m.id === play.meta.id);
+    plList.textContent = 'הקלטה ' + (i + 1) + '/' + list.length;
+  }
+  ['timeupdate', 'play', 'pause', 'ended', 'durationchange'].forEach((ev) => audio.addEventListener(ev, updatePlayerUI));
+  plPlay.addEventListener('click', () => {
+    if (!play) return;
+    if (audio.paused) { if (audio.ended || audio.currentTime >= plTotal() - 0.1) audio.currentTime = 0; audio.play().catch((err) => console.error(err)); }
+    else audio.pause();
+  });
+  plSeek.addEventListener('input', () => { seeking = true; plTime.textContent = fmtTime(plSeek.value / 1000 * plTotal()); });
+  plSeek.addEventListener('change', () => { seeking = false; if (play) audio.currentTime = plSeek.value / 1000 * plTotal(); updatePlayerUI(); });
+  $('#plBack').addEventListener('click', () => { if (play) audio.currentTime = Math.max(0, audio.currentTime - 10); });
+  $('#plFwd').addEventListener('click', () => { if (play) audio.currentTime = Math.min(plTotal(), audio.currentTime + 10); });
+  $('#plClose').addEventListener('click', () => closePlayer());
+  const recLabel = (m, i) => {
+    const d = new Date(m.start), p = (n) => String(n).padStart(2, '0');
+    return 'הקלטה ' + (i + 1) + ' · ' + dayText(m.start) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' · ' + fmtTime(m.dur / 1000);
+  };
+  // רשימת ההקלטות במחברת: מעבר ביניהן ומחיקה
+  async function recListMenu(anchor) {
+    const nb = play ? play.nb : curNb;
+    if (!nb) return;
+    const list = (nb.recs || []).filter((m) => !(recorder && recorder.meta.id === m.id));
+    if (!list.length) { toast(recorder ? 'ההקלטה עדיין פעילה. עצור אותה כדי לנגן.' : 'אין הקלטות במחברת הזו. כפתור המיקרופון בסרגל מתחיל הקלטה.'); return; }
+    const items = list.map((m) => ({ label: recLabel(m, nb.recs.indexOf(m)), icon: 'play', value: m.id }));
+    if (play) items.push('-', { label: 'מחיקת ההקלטה הזו', icon: 'del', value: '__del', danger: true });
+    const v = await popMenu(anchor, items, 'הקלטות במחברת');
+    if (!v) return;
+    if (v === '__del') { deleteRec(play.nb, play.meta); return; }
+    const m = list.find((x) => x.id === v);
+    if (m) openPlayer(nb, m, 0, false);
+  }
+  plList.addEventListener('click', () => recListMenu(plList));
+  async function deleteRec(nb, meta) {
+    if (!await dialog({ title: 'למחוק את ההקלטה?\nהכתב נשאר. אי אפשר להחזיר את ההקלטה.', ok: 'מחיקה', danger: true })) return;
+    closePlayer();
+    nb.recs = (nb.recs || []).filter((m) => m.id !== meta.id);
+    if (!nb.recs.length) delete nb.recs;
+    nb.updated = Date.now();
+    saveRec('notebooks', nb);
+    persist(async () => {
+      const keys = (await DB.fileIds()).map(String).filter((k) => k === meta.id || k.startsWith(partPrefix(meta.id)));
+      if (keys.length) await DB.delFiles(keys);
+    });
+    toast('ההקלטה נמחקה');
+  }
 
   // ===================== הפעלה =====================
   inkDark = settings.dark;
@@ -5169,6 +5483,7 @@
   const driveAfter = DRIVE_CLIENT_ID ? readRedirectToken() : '';
   const driveLink = DRIVE_CLIENT_ID ? readDriveLink() : null;
   boot().then(() => {
+    recRecover(); // הקלטה שנקטעה באמצע
     if (driveLink) { applyDriveLink(driveLink); return; } // נפתח קישור החיבור הקבוע
     // חזרה מדף ההתחברות של Google: ממשיכים את מה שהתחיל
     if (driveAfter === 'connect') finishConnect();
