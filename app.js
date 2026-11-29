@@ -339,12 +339,13 @@
       id: r.id, page: r.page, img: true, blob: r.blob, mime: r.mime || (r.blob && r.blob.type) || 'image/png',
       cx, cy, iw, ih, ang: ((ang % 360) + 360) % 360, crop,
     };
+    if (r.ink) im.ink = r.ink; // טקסט שהומר מכתב יד: הכתב המקורי שמור כאן (חזרה לכתב)
     im.corners = [];
     for (const [lx, ly] of [[-iw / 2, -ih / 2], [iw / 2, -ih / 2], [iw / 2, ih / 2], [-iw / 2, ih / 2]]) im.corners.push(...imgWorld(im, lx, ly));
     im.bbox = polyBox(im.corners);
     return im;
   }
-  function imgRec(k) { return { id: k.id, page: k.page, blob: k.blob, mime: k.mime, cx: k.cx, cy: k.cy, iw: k.iw, ih: k.ih, ang: k.ang, crop: k.crop }; }
+  function imgRec(k) { return { id: k.id, page: k.page, blob: k.blob, mime: k.mime, cx: k.cx, cy: k.cy, iw: k.iw, ih: k.ih, ang: k.ang, crop: k.crop, ink: k.ink }; }
   // נקודה במערכת של התמונה (ממרכזה, לפני סיבוב) <-> נקודה בדף
   function imgWorld(im, lx, ly) {
     const a = im.ang * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
@@ -412,66 +413,6 @@
   }
   // תמונת עמוד PDF מלא: עד ~7 מיליון פיקסלים (בערך רזולוציית המסך), עד 6 עמודים בזיכרון.
   // בזום, החלק שעל המסך מצויר חד בנפרד (bgDetail), אז אין צורך בתמונה ענקית של כל העמוד.
-  // ===================== מדידת מהירות (זמני, לבדיקה; "..." ← מדידת מהירות) =====================
-  // מציג מה לוקח זמן בזמן גלילה. כל המספרים במילישניות. מסגרת "איטית" = יותר מ-50ms בין ציורים.
-  const perf = { on: false, t: new Map(), frames: 0, slow: 0, maxGap: 0, long: 0, longMax: 0, last: 0, el: null };
-  function perfAdd(name, ms) {
-    let r = perf.t.get(name);
-    if (!r) perf.t.set(name, (r = { n: 0, sum: 0, max: 0 }));
-    r.n++; r.sum += ms; if (ms > r.max) r.max = ms;
-  }
-  function timed(name, fn) {
-    return function (...a) {
-      if (!perf.on) return fn.apply(this, a);
-      const t0 = performance.now();
-      try { return fn.apply(this, a); } finally { perfAdd(name, performance.now() - t0); }
-    };
-  }
-  render = timed('ציור מלא', render);
-  drawFromCache = timed('ציור מהתמונה השמורה', drawFromCache);
-  drawOthers = timed('ציור עמודים שכנים', drawOthers);
-  otherCache = timed('בניית תמונת עמוד שכן', otherCache);
-  buildCache = timed('בניית תמונת העמוד', buildCache);
-  thumbCanvas = timed('תמונה מוקטנת', thumbCanvas);
-  try {
-    new PerformanceObserver((l) => {
-      if (!perf.on) return;
-      for (const e of l.getEntries()) { perf.long++; if (e.duration > perf.longMax) perf.longMax = e.duration; }
-    }).observe({ type: 'longtask' });
-  } catch (e) { /* לא נתמך */ }
-  function perfFrame(t) {
-    if (!perf.on) return;
-    if (perf.last) { const g = t - perf.last; perf.frames++; if (g > 50) perf.slow++; if (g > perf.maxGap) perf.maxGap = g; }
-    perf.last = t;
-    requestAnimationFrame(perfFrame);
-  }
-  function perfShow() {
-    if (!perf.on) return;
-    const ver = ($('#verLabel') || {}).textContent || '';
-    const L = [ver + ' · מסך ' + W + '×' + H + ' · dpr ' + dpr + ' · גלילה רציפה: ' + (settings.continuous ? 'כן' : 'לא') +
-      ' · קווים בעמוד: ' + strokes.length + ' · PDF בזיכרון: ' + bgCache.size,
-      'מסגרות איטיות: ' + perf.slow + ' מתוך ' + perf.frames + ' · הכי ארוכה: ' + Math.round(perf.maxGap),
-      'משימות ארוכות: ' + perf.long + ' · הכי ארוכה: ' + Math.round(perf.longMax)];
-    for (const [k, r] of perf.t) L.push(k + ': ' + r.n + ' פעמים · ממוצע ' + (r.sum / r.n).toFixed(1) + ' · מקס ' + Math.round(r.max));
-    perf.el.textContent = L.join('\n');
-    setTimeout(perfShow, 500);
-  }
-  function perfToggle() {
-    perf.on = !perf.on;
-    if (!perf.el) {
-      perf.el = document.createElement('div');
-      Object.assign(perf.el.style, { position: 'fixed', top: '70px', left: '8px', zIndex: '60', pointerEvents: 'none', whiteSpace: 'pre',
-        font: '12px/1.45 system-ui, sans-serif', background: 'rgba(0,0,0,0.75)', color: '#fff', padding: '8px 10px', borderRadius: '10px', direction: 'rtl' });
-      document.body.appendChild(perf.el);
-    }
-    perf.el.hidden = !perf.on;
-    if (!perf.on) return;
-    perf.t.clear();
-    Object.assign(perf, { frames: 0, slow: 0, maxGap: 0, long: 0, longMax: 0, last: 0 });
-    requestAnimationFrame(perfFrame);
-    perfShow();
-  }
-
   // תמונת PDF שצוירה הופכת ל-ImageBitmap: נטענת לכרטיס הגרפי פעם אחת, במקום להעתיק אותה מחדש בכל פריים של גלילה
   // (קנבס ש-pdf.js צייר עליו עובר לרוב לזיכרון רגיל, וזה גורם לגלילה לפגר אחרי האצבע)
   async function toBitmap(c) {
@@ -525,9 +466,7 @@
       c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-      const pt0 = performance.now();
       await page.render({ canvasContext: g, viewport: vp }).promise;
-      if (perf.on) perfAdd('PDF עמוד שלם ' + c.width + 'px', performance.now() - pt0);
       const bmp = await toBitmap(c);
       freeBmp(e.c);
       e.c = bmp; e.w = bmp.width;
@@ -578,9 +517,7 @@
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       const task = page.render({ canvasContext: g, viewport: vp, transform: [1, 0, 0, 1, -x0 * a, -y0 * a] });
       detailTask = task;
-      const pt0 = performance.now();
       await task.promise;
-      if (perf.on) perfAdd('PDF חלק חד (זום)', performance.now() - pt0);
       if (detailTask !== task) return;
       detailTask = null;
       const x1n = x0 + c.width / a, y1n = y0 + c.height / a, bmp = await toBitmap(c);
@@ -2007,9 +1944,114 @@
   function selMenuItems(cx, cy) {
     const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
+    if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', convertSelection]);
+    if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     items.push(['מחיקה', deleteSelection]);
     return items;
+  }
+
+  // ===================== המרת כתב יד לטקסט (רק באפליקציה לאנדרואיד, ML Kit) =====================
+  // הטקסט נשמר כתמונה (אפשר להזיז, לשנות גודל, לייצא), והכתב המקורי שמור בתוכה (im.ink) לחזרה.
+  let inkPlugin;
+  function inkRec() {
+    if (inkPlugin === undefined) {
+      const C = window.Capacitor;
+      inkPlugin = C && C.isNativePlatform && C.isNativePlatform() && C.registerPlugin ? C.registerPlugin('InkRecognizer') : null;
+    }
+    return inkPlugin;
+  }
+  let inkReady = false, converting = false;
+  // מחלק את הקווים לשורות לפי חפיפה אנכית (כתב בשורה אחת מזוהה הכי טוב)
+  function inkLines(list) {
+    const L = [];
+    for (const st of list.slice().sort((a, b) => a.bbox[1] - b.bbox[1])) {
+      const y0 = st.bbox[1], y1 = st.bbox[3], h = Math.max(1, y1 - y0);
+      const line = L.find((l) => Math.min(l.y1, y1) - Math.max(l.y0, y0) > Math.min(h, l.y1 - l.y0) * 0.4);
+      if (line) { line.items.push(st); line.y0 = Math.min(line.y0, y0); line.y1 = Math.max(line.y1, y1); }
+      else L.push({ items: [st], y0, y1 });
+    }
+    return L.sort((a, b) => a.y0 - b.y0);
+  }
+  async function convertSelection() {
+    if (!sel || busy() || converting) return;
+    const P = inkRec(); if (!P) return;
+    const S = sel, ink = S.items.filter((st) => !st.img && st.type !== 'hl');
+    if (!ink.length) return;
+    converting = true;
+    try {
+      if (!inkReady) {
+        toast('מכין זיהוי כתב יד…');
+        try { await P.prepare({ lang: 'he' }); inkReady = true; } catch (err) {
+          console.error(err);
+          info(navigator.onLine ? 'לא הצלחתי להכין את זיהוי כתב היד. נסה שוב.' : 'בפעם הראשונה צריך אינטרנט כדי להוריד את זיהוי העברית. התחבר ונסה שוב.');
+          return;
+        }
+      }
+      const lines = inkLines(ink), texts = [];
+      for (const l of lines) {
+        const strokes = l.items.map((st) => { const a = []; for (let i = 0; i < st.pts.length; i += 3) a.push(+st.pts[i].toFixed(2), +st.pts[i + 1].toFixed(2)); return a; });
+        const x0 = Math.min(...l.items.map((s) => s.bbox[0])), x1 = Math.max(...l.items.map((s) => s.bbox[2]));
+        const r = await P.recognize({ lang: 'he', strokes, w: x1 - x0, h: l.y1 - l.y0 });
+        const t = ((r && r.candidates) || [])[0];
+        if (t) texts.push({ t, h: l.y1 - l.y0 });
+      }
+      if (!texts.length) { info('לא זיהיתי טקסט בבחירה. אפשר לנסות שוב.'); return; }
+      if (sel !== S) return; // הבחירה השתנתה בינתיים
+      const im = await textImage(texts, ink);
+      const action = { add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) };
+      commit(action);
+      selectImage(im);
+      render();
+      updateUI();
+    } catch (err) {
+      console.error(err);
+      info('ההמרה לא הצליחה. נסה שוב.');
+    } finally { converting = false; }
+  }
+  // מצייר את הטקסט לתמונה שקופה במקום הכתב (צמוד לימין, כמו עברית)
+  async function textImage(texts, ink) {
+    const hs = texts.map((x) => x.h).sort((a, b) => a - b), lineH = Math.max(14, Math.min(80, hs[hs.length >> 1]));
+    const fs = lineH * 0.8, gap = lineH * 1.3, K = 4; // K: פיקסלים ליחידה, כדי שיהיה חד בזום
+    const counts = new Map();
+    for (const st of ink) counts.set(st.color, (counts.get(st.color) || 0) + 1);
+    const color = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+    const font = (px) => px + 'px system-ui, "Segoe UI", Roboto, Arial, sans-serif';
+    const m = document.createElement('canvas').getContext('2d');
+    m.font = font(fs);
+    const wmax = Math.max(...texts.map((x) => m.measureText(x.t).width));
+    const pad = fs * 0.15, W = wmax + pad * 2, H = gap * (texts.length - 1) + fs * 1.35 + pad * 2;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(W * K); c.height = Math.ceil(H * K);
+    const g = c.getContext('2d');
+    g.scale(K, K);
+    g.font = font(fs); g.fillStyle = color; g.direction = 'rtl'; g.textAlign = 'right'; g.textBaseline = 'top';
+    texts.forEach((x, i) => g.fillText(x.t, W - pad, pad + i * gap + fs * 0.1));
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
+    const x1 = Math.max(...ink.map((s) => s.bbox[2])), y0 = Math.min(...ink.map((s) => s.bbox[1]));
+    const box = { cx: x1 - W / 2, cy: y0 + H / 2, iw: W, ih: H };
+    return makeImg({
+      id: newId(), page: curPage, blob, mime: 'image/png', ...box, ang: 0,
+      ink: { text: texts.map((x) => x.t).join('\n'), box, strokes: ink.map((st) => ({ type: st.type, color: st.color, size: st.size, pts: Array.from(st.pts) })) },
+    });
+  }
+  // חזרה לכתב המקורי, במקום ובגודל שבו הטקסט נמצא עכשיו
+  function unconvertSelection() {
+    if (!sel || !sel.img || !sel.img.ink || busy()) return;
+    const im = sel.img, k = im.ink, b = k.box, sx = im.iw / b.iw, sy = im.ih / b.ih;
+    const a = im.ang * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+    const back = k.strokes.map((r) => {
+      const p = r.pts.slice();
+      for (let i = 0; i < p.length; i += 3) {
+        const lx = (p[i] - b.cx) * sx, ly = (p[i + 1] - b.cy) * sy;
+        p[i] = im.cx + lx * cs - ly * sn; p[i + 1] = im.cy + lx * sn + ly * cs;
+      }
+      return makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size * Math.sqrt(sx * sy), pts: p });
+    });
+    clearSelection();
+    commit({ add: back, remove: [im] });
+    render();
+    updateUI();
   }
 
   // ===================== אצבעות: גלילה, זום, והקשות =====================
@@ -5000,8 +5042,7 @@
     if (btn.dataset.paper) return; // סוג דף: מטופל באריחים, והתפריט נשאר פתוח כדי לראות את השינוי
     const cmd = btn.dataset.cmd;
     closeMenu();
-    if (cmd === 'perf') perfToggle();
-    else if (cmd === 'fit') { fitWidth(); render(); }
+    if (cmd === 'fit') { fitWidth(); render(); }
     else if (cmd === 'cont') {
       settings.continuous = !settings.continuous; saveSettings();
       others.clear(); clampView(); render();
