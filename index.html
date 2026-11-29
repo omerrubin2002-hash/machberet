@@ -53,6 +53,9 @@
   <div class="spacer"></div>
   <span id="status"></span>
   <div class="group">
+    <button id="recBtn" title="הקלטה" aria-label="הקלטה">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0 M12 17.5V21 M8.5 21h7"/></svg><span id="recTime"></span>
+    </button>
     <button id="pagesBtn" title="עמודים" aria-label="עמודים"><span id="pageNum">1/1</span></button>
     <button id="undo" title="ביטול" aria-label="ביטול" disabled>
       <svg viewBox="0 0 24 24"><path d="M15 5l4 4-4 4 M19 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
@@ -65,6 +68,23 @@
     </button>
   </div>
 </header>
+<div id="player" hidden>
+  <button id="plPlay" aria-label="ניגון">
+    <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+    <svg viewBox="0 0 24 24" class="i-pause"><path d="M8.5 5.5v13 M15.5 5.5v13"/></svg>
+  </button>
+  <div class="pl-track" dir="ltr">
+    <button id="plBack" aria-label="10 שניות אחורה" class="pl-skip">−10</button>
+    <span id="plTime" class="pl-time">0:00</span>
+    <input type="range" id="plSeek" min="0" max="1000" value="0" aria-label="מיקום בהקלטה">
+    <span id="plDur" class="pl-time">0:00</span>
+    <button id="plFwd" aria-label="10 שניות קדימה" class="pl-skip">+10</button>
+  </div>
+  <button id="plList">הקלטה 1/1</button>
+  <button id="plClose" aria-label="סגירת הנגן">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12 M18 6L6 18"/></svg>
+  </button>
+</div>
 <div id="menu" hidden>
   <div class="menu-label">סוג דף</div>
   <div class="paper-grid" id="paperGrid"></div>
@@ -83,7 +103,8 @@
   <button data-cmd="imgPaste">הדבקת תמונה מהלוח</button>
   <button data-cmd="pdfAdd">הוספת עמודים מקובץ PDF</button>
   <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 31</div>
+  <button data-cmd="recs">הקלטות במחברת</button>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 32</div>
   <button data-cmd="pdfExport">ייצוא ל-PDF</button>
   <div class="menu-sep"></div>
   <button data-cmd="fit">התאמה לרוחב המסך</button>
