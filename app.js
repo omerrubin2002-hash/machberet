@@ -1328,6 +1328,9 @@
 
   function eraseSeg(x1, y1, x2, y2) {
     const R = eraseState.R / view.s, hits = [];
+    // טקסט שהומר מכתב יד נמחק כולו כשהמחק עובר עליו (בשני המצבים). תמונות רגילות לא נמחקות במחק.
+    const texts = images.filter((im) => im.ink && im.page === curPage && hitTextImg(im, x1, y1, x2, y2, R));
+    if (texts.length) { texts.forEach(eraseTrackRemoved); removeStrokes(texts); render(); }
     for (const st of strokes) if (hitStrokeSeg(st, x1, y1, x2, y2, R)) hits.push(st);
     if (!hits.length) return;
     if (settings.eraserMode === 'stroke') {
@@ -1347,6 +1350,14 @@
     addStrokes(pieces, true);
   }
 
+  function hitTextImg(im, x1, y1, x2, y2, R) {
+    const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / Math.max(1, R)));
+    for (let i = 0; i <= n; i++) {
+      const [lx, ly] = imgLocal(im, x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n);
+      if (Math.abs(lx) <= im.iw / 2 + R && Math.abs(ly) <= im.ih / 2 + R) return true;
+    }
+    return false;
+  }
   // מחק דינמי: בתנועה מהירה גדל, באיטית חוזר לגודל שנבחר
   function updateEraserRadius(e) {
     const E = eraseState, base = ERASER_SIZES[settings.eraserSize];
