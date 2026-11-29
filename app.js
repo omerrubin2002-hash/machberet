@@ -103,6 +103,7 @@
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
       continuous: s.continuous === true,
+      ai: { model: s.ai && typeof s.ai.model === 'string' ? s.ai.model.slice(0, 60) : '' }, // ריק = GEMINI_MODEL
       drive: (() => { // גיבוי ל-Google Drive
         const d = s.drive && typeof s.drive === 'object' ? s.drive : {};
         const o = { on: d.on === true, email: typeof d.email === 'string' ? d.email : '', folderId: typeof d.folderId === 'string' ? d.folderId : '',
@@ -1966,9 +1967,133 @@
     if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
+    if (sel && scriptCfg()) items.push(['הסבר', explainSelection]);
     items.push(['מחיקה', deleteSelection]);
     return items;
   }
+
+  // ===================== Gemini (דרך הסקריפט הקבוע; המפתח שמור רק בסקריפט) =====================
+  const GEMINI_MODEL = 'gemini-3.8-flash';
+  const aiModel = () => settings.ai.model.trim() || GEMINI_MODEL;
+  function aiErr(code, msg) { const e = new Error(msg || code); e.ai = code; return e; }
+  // req = גוף בקשת generateContent. מחזיר את הטקסט של התשובה
+  async function gemini(req) {
+    const s = scriptCfg();
+    if (!s) throw aiErr('noscript');
+    if (!navigator.onLine) throw aiErr('offline');
+    let r;
+    try {
+      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model: aiModel(), req }), cache: 'no-store', redirect: 'follow' });
+    } catch (e) { throw aiErr('net'); }
+    if (!r.ok) throw aiErr('net', 'script ' + r.status);
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* דף HTML = הסקריפט לא מאושר */ }
+    if (!j) throw aiErr('script');
+    if (j.error) { console.error('gemini', j); throw aiErr(j.error === 'gemini' ? (j.status === 429 ? 'quota' : j.status === 404 ? 'model' : 'gemini') : j.error === 'nokey' ? 'nokey' : j.error === 'key' ? 'script' : 'net', j.message); }
+    if (!j.result) throw aiErr(j.token ? 'oldscript' : 'gemini'); // סקריפט ישן מחזיר טוקן במקום תשובה
+    const c = j.result.candidates && j.result.candidates[0];
+    const text = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
+    if (!text) throw aiErr(c && c.finishReason === 'SAFETY' ? 'safety' : 'empty');
+    return text;
+  }
+  function aiErrText(e) {
+    return ({
+      noscript: 'צריך קודם חיבור קבוע (הגדרות ← Google Drive ← הדבקת קוד).',
+      offline: 'אין אינטרנט כרגע. Gemini עובד רק עם אינטרנט.',
+      net: 'לא הצלחתי לדבר עם Google.',
+      script: 'הסקריפט ב-Google לא מאושר או שהקוד שגוי.',
+      oldscript: 'הסקריפט ב-Google עוד לא עודכן ל-Gemini.',
+      nokey: 'המפתח של Gemini עוד לא נשמר בסקריפט.',
+      quota: 'הגעת למגבלת השימוש החינמית של Gemini לעכשיו. אפשר לנסות שוב עוד קצת.',
+      model: 'שם המודל בהגדרות לא קיים (הגדרות ← Gemini).',
+      safety: 'Gemini סירב לענות על זה.',
+      empty: 'Gemini לא החזיר תשובה.',
+    })[e && e.ai] || 'משהו השתבש מול Gemini.';
+  }
+  // תמונה של מה שבתוך הלאסו (רקע PDF, תמונות וכתב), על רקע לבן, בצורה המדויקת של הלאסו
+  async function selectionJpeg() {
+    const pg = curPg(), poly = sel.poly;
+    let [x0, y0, x1, y1] = polyBox(poly);
+    const pad = 8; x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    const k = Math.min(3, 1600 / Math.max(1, x1 - x0, y1 - y0));
+    await assetsReady(pg, images, PAGE_W * k);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round((x1 - x0) * k)); c.height = Math.max(1, Math.round((y1 - y0) * k));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+    g.beginPath();
+    for (let i = 0; i < poly.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, poly[i], poly[i + 1]);
+    g.closePath(); g.clip();
+    const wasDark = inkDark;
+    inkDark = false;
+    try {
+      withH(baseH(pg), () => drawBg(g, pg));
+      for (const im of images) drawImg(g, im);
+      for (const st of strokes) drawInk(g, st);
+    } finally { inkDark = wasDark; }
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.9));
+    const bin = new Uint8Array(await blob.arrayBuffer());
+    let s = '';
+    for (let i = 0; i < bin.length; i += 0x8000) s += String.fromCharCode.apply(null, bin.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  const EXPLAIN_PROMPT = 'זו תמונה מתוך מחברת של סטודנט: כתב יד שלו ו/או שקופית מהרצאה. ' +
+    'הסבר בעברית, בצורה ברורה וקצרה, מה מופיע כאן ומה המשמעות שלו. ' +
+    'אם זו שאלה או תרגיל: פתור והסבר צעד אחר צעד. אם משהו לא קריא, אמור מה לא הצלחת לקרוא. ' +
+    'בלי LaTeX: כתוב נוסחאות בטקסט רגיל עם סימנים כמו ², √, ×, ÷, π. אפשר כותרות קצרות ורשימות.';
+  let explaining = false;
+  async function explainSelection() {
+    if (!sel || !sel.poly || explaining) return;
+    explaining = true;
+    aiShow('הסבר', null);
+    const token = aiToken;
+    try {
+      const data = await selectionJpeg();
+      const text = await gemini({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: EXPLAIN_PROMPT }] }] });
+      if (token === aiToken) aiShow('הסבר', text);
+    } catch (e) {
+      console.error(e);
+      if (token === aiToken) aiShow('הסבר', null, aiErrText(e), explainSelection);
+    } finally { explaining = false; }
+  }
+  // ----- חלון התשובה (#aiDlg) -----
+  const aiDlg = $('#aiDlg'), aiBody = $('#aiBody');
+  let aiToken = 0, aiText = '';
+  function aiMd(text) { // markdown פשוט: כותרות, מודגש, רשימות
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const inl = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    let html = '', list = '';
+    const close = () => { if (list) { html += '</' + list + '>'; list = ''; } };
+    for (const raw of text.split('\n')) {
+      const ln = raw.trim();
+      let m;
+      if (!ln) { close(); continue; }
+      if ((m = ln.match(/^#{1,6}\s+(.*)$/))) { close(); html += '<h4>' + inl(m[1]) + '</h4>'; }
+      else if ((m = ln.match(/^[-*•]\s+(.*)$/))) { if (list !== 'ul') { close(); html += '<ul>'; list = 'ul'; } html += '<li>' + inl(m[1]) + '</li>'; }
+      else if ((m = ln.match(/^\d+[.)]\s+(.*)$/))) { if (list !== 'ol') { close(); html += '<ol>'; list = 'ol'; } html += '<li>' + inl(m[1]) + '</li>'; }
+      else { close(); html += '<p>' + inl(ln) + '</p>'; }
+    }
+    close();
+    return html;
+  }
+  // text: התשובה; null בלי שגיאה = "חושב…"; err + retry = הודעה עם "נסה שוב"
+  function aiShow(title, text, err, retry) {
+    $('#aiTitle').textContent = title;
+    aiText = text || '';
+    if (text) aiBody.innerHTML = aiMd(text);
+    else aiBody.innerHTML = err ? '<p class="ai-err"></p>' : '<p class="ai-wait">חושב…</p>';
+    if (err) aiBody.firstChild.textContent = err;
+    $('#aiCopy').hidden = !text;
+    const again = $('#aiRetry');
+    again.hidden = !retry;
+    again.onclick = retry ? () => retry() : null;
+    aiDlg.hidden = false;
+  }
+  $('#aiClose').addEventListener('click', () => { aiToken++; aiDlg.hidden = true; });
+  $('#aiCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(aiText); toast('הועתק'); } catch (e) { toast('לא הצלחתי להעתיק'); }
+  });
 
   // ===================== המרת כתב יד לטקסט (רק באפליקציה לאנדרואיד, ML Kit) =====================
   // הטקסט נשמר כתמונה (אפשר להזיז, לשנות גודל, לייצא), והכתב המקורי שמור בתוכה (im.ink) לחזרה.
@@ -3734,6 +3859,13 @@
       n2.textContent = d.manual ? 'הגיבוי האוטומטי כבוי. בלי אינטרנט, גיבוי שנעשה בלחיצה נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.' : 'גיבוי אוטומטי כשיש שינויים (עד פעם ב-10 דקות, רק כשלא כותבים), ובכל פתיחה של הספרייה. בלי אינטרנט הגיבוי נשמר בטאבלט ועולה כשהאינטרנט חוזר. ב-Drive נשמרים 15 הגיבויים האחרונים.';
       libBody.appendChild(n2);
     }
+    secTitle('Gemini');
+    card([row('מודל', aiModel() + (settings.ai.model.trim() ? '' : ' (ברירת מחדל)'), pill('שינוי', async () => {
+      const r = await dialog({ title: 'שם המודל של Gemini\n(ריק = ' + GEMINI_MODEL + ')', input: settings.ai.model, placeholder: GEMINI_MODEL, ok: 'שמירה' });
+      if (!r) return;
+      settings.ai.model = r.text.replace(/[^\w.\-]/g, '').slice(0, 60);
+      saveSettings(); renderLibrary();
+    }))]);
     secTitle('אודות');
     card([row('המחברת שלי', '', Object.assign(document.createElement('span'), { textContent: ($('#verLabel') || {}).textContent || '' }))]);
   }
