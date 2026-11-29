@@ -272,6 +272,23 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 .pl-skip { width: 44px; font: inherit; font-size: 13px; }
 #plList { width: auto; padding: 0 10px; font: inherit; font-size: 14px; white-space: nowrap; }
 
+#recDlg {
+  position: fixed; inset: 0; z-index: 49; background: rgba(0, 0, 0, 0.35);
+  display: grid; place-items: center; padding: 16px;
+}
+#recDlg[hidden] { display: none; }
+#recDlg .dlg-box { width: min(460px, 100%); }
+.rec-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.rec-row { display: flex; align-items: center; gap: 6px; background: #f4f3ef; border-radius: 10px; padding: 0 4px 0 0; }
+.rec-row.sel { background: #e3e9f8; }
+.rec-row input { width: 22px; height: 22px; margin: 0 8px; accent-color: #1e4fd8; flex: 0 0 auto; }
+.rec-row .rec-play { flex: 1 1 auto; width: auto; height: 48px; justify-content: start; text-align: right; font: inherit; font-size: 15px; padding: 0 4px; display: flex; gap: 8px; }
+.rec-row .rec-play svg { width: 20px; height: 20px; fill: #1e4fd8; stroke: none; flex: 0 0 auto; }
+.rec-row .rec-del { color: #b3261e; }
+.rec-row.live .rec-play { color: #b3261e; }
+#recDlg .dlg-btns button:disabled { opacity: 0.4; }
+#recDlg button[hidden] { display: none; }
+
 #pagesBtn { width: auto; min-width: 52px; padding: 0 8px; font: inherit; font-size: 15px; font-variant-numeric: tabular-nums; }
 #pagesBtn span { direction: ltr; unicode-bidi: isolate; }
 
