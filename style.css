@@ -301,6 +301,8 @@ body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.view
 .ai-body ul, .ai-body ol { margin: 0 0 8px; padding-inline-start: 22px; }
 .ai-body code { background: rgba(127, 127, 127, 0.15); border-radius: 4px; padding: 0 4px; }
 .ai-wait { opacity: 0.6; }
+.ai-body img.ai-thumb { display: block; max-width: 100%; max-height: 180px; margin: 0 auto 10px; border-radius: 8px; border: 1px solid rgba(127, 127, 127, 0.3); background: #fff; }
+.ai-q { opacity: 0.75; font-weight: 600; }
 #trDlg {
   position: fixed; inset: 0; z-index: 48; background: rgba(0, 0, 0, 0.35);
   display: grid; place-items: center; padding: 16px;
