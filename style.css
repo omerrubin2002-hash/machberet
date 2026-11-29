@@ -435,6 +435,19 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
 .ncard .nname { font-size: 15.5px; font-weight: 700; margin-top: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ncard .nmeta { font-size: 13px; color: var(--l-sub); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fcard.pressed, .ncard.pressed { transform: scale(0.95); }
+.lrec-nb { background: var(--l-card); border: 1px solid var(--l-line); border-radius: 18px; padding: 6px 10px 10px; margin-bottom: 14px; max-width: 760px; }
+.lrec-nbname { width: auto; height: 44px; padding: 0 10px; font: inherit; font-size: 16px; font-weight: 700; color: var(--l-text); border-inline-start: 5px solid transparent; border-radius: 6px; justify-content: start; }
+.lrec-row { display: flex; align-items: center; gap: 6px; border-radius: 12px; padding: 2px 4px; }
+.lrec-row.sel { background: var(--accent-soft); }
+.lrec-row input { width: 22px; height: 22px; margin: 0 6px; accent-color: var(--accent); flex: 0 0 auto; }
+.lrec-play { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; }
+.lrec-play svg { width: 22px; height: 22px; fill: var(--accent); stroke: none; }
+.lrec-info { flex: 1 1 auto; width: auto; height: auto; min-height: 52px; padding: 6px 4px; font: inherit; display: flex; flex-direction: column; align-items: flex-start; text-align: right; gap: 2px; }
+.lrec-info span { font-size: 15px; color: var(--l-text); }
+.lrec-info .lrec-st { font-size: 13px; color: var(--l-sub); }
+.lrec-info .lrec-snip { font-size: 13.5px; color: var(--accent); }
+.lrec-play:disabled, .lrec-info:disabled, .trash-head .tbtn:disabled { opacity: 0.45; }
+.tr-seg.hit span { background: rgba(255, 213, 0, 0.35); border-radius: 4px; }
 .lib-empty { text-align: center; color: var(--l-sub); padding: 70px 0; font-size: 16px; line-height: 1.7; }
 .trash-head { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; color: var(--l-sub); font-size: 14px; }
 .set-card { background: var(--l-card); border: 1px solid var(--l-line); border-radius: 18px; padding: 8px 18px; margin-top: 16px; max-width: 560px; }
