@@ -1956,7 +1956,7 @@
     const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')], ['צבע', () => selStyleMenu(cx, cy, 'color')]);
     if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
-    if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)]);
+    if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     items.push(['מחיקה', deleteSelection]);
@@ -2072,6 +2072,18 @@
     };
     if (L.length === 1) alts(0);
     else showCtx(cx, cy, L.map((l, i) => [l.t, () => alts(i)]));
+  }
+  // עריכת הטקסט בהקלדה (למשל להוסיף "?" או לתקן אות); בכמה שורות בוחרים קודם שורה
+  function editTextMenu(cx, cy) {
+    const im = sel && sel.img, L = im && im.ink && im.ink.lines;
+    if (!L) return;
+    const edit = async (i) => {
+      const r = await dialog({ title: 'עריכת טקסט', input: L[i].t, ok: 'שמירה' });
+      const t = r && r.text.replace(/\s+/g, ' ').trim();
+      if (t && t !== L[i].t) pickAlt(im, i, t);
+    };
+    if (L.length === 1) edit(0);
+    else showCtx(cx, cy, L.map((l, i) => [l.t, () => edit(i)]));
   }
   async function pickAlt(im, i, t) {
     if (busy()) return;
