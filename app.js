@@ -1968,6 +1968,7 @@
     if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     if (sel && scriptCfg()) items.push(['הסבר', explainSelection]);
+    if (sel && scriptCfg() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['מתמטיקה לטקסט', mathSelection]);
     items.push(['מחיקה', deleteSelection]);
     return items;
   }
@@ -2053,6 +2054,7 @@
   async function explainSelection() {
     if (!sel || !sel.poly || explaining) return;
     explaining = true;
+    aiNb = curNb;
     aiShow('הסבר', null);
     const token = aiToken;
     try {
@@ -2064,9 +2066,111 @@
       if (token === aiToken) aiShow('הסבר', null, aiErrText(e), explainSelection);
     } finally { explaining = false; }
   }
+  // ----- מתמטיקה: Gemini קורא את הכתב (שברים, חזקות, "?") והוא הופך לטקסט במקום, כמו "המרה לטקסט" (עם "חזרה לכתב") -----
+  const MATH_PROMPT = 'זו תמונה של כתב יד ממחברת (מתמטיקה, ואולי גם מילים בעברית או באנגלית). ' +
+    'העתק בדיוק את מה שכתוב, שורה אחרי שורה, בלי לפתור, בלי לתקן ובלי להסביר. ' +
+    'כתוב בטקסט רגיל עם סימני יוניקוד: חזקות ² ³ ⁿ (או ^ לחזקה מורכבת, למשל e^(2x)), אינדקסים ₁ ₂, √, ×, ÷, ·, ±, ≤, ≥, ≠, ≈, π, ∞, ∫, ∑, →, ⇒. ' +
+    'שבר: (מונה)/(מכנה), ובלי סוגריים אם זה מספר או אות אחת (למשל 3/4). בלי LaTeX. ' +
+    'מחזיר JSON: רשימה של שורות (מחרוזות), שורה לכל שורה בכתב.';
+  let mathBusy = false;
+  async function mathSelection() {
+    if (!sel || !sel.poly || mathBusy || converting || busy()) return;
+    const S = sel, ink = S.items.filter((st) => !st.img && st.type !== 'hl');
+    if (!ink.length) return;
+    mathBusy = true;
+    toast('Gemini קורא את הכתב…');
+    try {
+      const data = await selectionJpeg();
+      const raw = await gemini({
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: MATH_PROMPT }] }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'ARRAY', items: { type: 'STRING' } } },
+      });
+      let lines = null;
+      try { lines = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (e) { lines = raw.split('\n'); }
+      lines = (Array.isArray(lines) ? lines : []).map((t) => String(t).replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 40);
+      if (!lines.length) { info('Gemini לא זיהה כתב בבחירה.'); return; }
+      if (sel !== S) return; // הבחירה השתנתה בינתיים
+      const ls = inkLines(ink), hs = ls.map((l) => l.y1 - l.y0).sort((a, b) => a - b), h = hs[hs.length >> 1] || 30;
+      const he = lines.some((t) => /[֐-׿]/.test(t)) && !lines.some((t) => /[=+\d]/.test(t));
+      const im = await textImage(lines.map((t, i) => ({ t, h: ls[i] ? ls[i].y1 - ls[i].y0 : h, c: [t] })), ink, he ? 'he' : 'en');
+      commit({ add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) });
+      selectImage(im);
+      render();
+      updateUI();
+      toast('הומר ✓ לחיצה ארוכה: עריכת טקסט / חזרה לכתב');
+    } catch (e) {
+      console.error(e);
+      info(aiErrText(e));
+    } finally { mathBusy = false; }
+  }
+
+  // ----- שאלה על המחברת: העמודים (כתמונות) + תמלולים וסיכומים, ותשובה בחלון -----
+  async function pageJpeg(pg) {
+    const d = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg);
+    const k = Math.min(1100 / PAGE_W, 3000 / H);
+    await assetsReady(pg, d.images, PAGE_W * k);
+    const c = document.createElement('canvas');
+    c.width = Math.round(PAGE_W * k); c.height = Math.round(H * k);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    const wasDark = inkDark;
+    inkDark = false;
+    try {
+      withH(baseH(pg), () => drawBg(g, pg));
+      for (const im of d.images) drawImg(g, im);
+      for (const st of d.strokes) drawInk(g, st);
+    } finally { inkDark = wasDark; }
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.8));
+    return blobB64(blob);
+  }
+  const ASK_PROMPT = 'אלה עמודים ממחברת של סטודנט (כתב יד, שקופיות), ולפעמים גם תמלולים וסיכומים של הקלטות מהשיעור. ' +
+    'ענה בעברית על השאלה שלו, קודם כול לפי מה שיש במחברת, וציין איפה זה מופיע (למשל "עמוד 3" או "הקלטה 1, 12:30"). ' +
+    'אם אתה מוסיף ידע משלך שלא מופיע במחברת, התחל את החלק הזה ב-"➕ תוספת:". אם התשובה לא במחברת, אמור את זה. ' +
+    'בלי LaTeX: נוסחאות בטקסט רגיל עם ², √, ×, ÷. אפשר כותרות קצרות ורשימות.';
+  let asking = false;
+  async function askNotebook(q0) {
+    const nb = curNb;
+    if (!nb || asking) return;
+    if (!scriptCfg()) { info(aiErrText(aiErr('noscript'))); return; }
+    const q = q0 || (await dialog({ title: 'שאלה על המחברת "' + nb.name + '"\nGemini רואה את העמודים, התמלולים והסיכומים.', input: '', placeholder: 'למשל: מה ההגדרה של גבול?', ok: 'שאלה' }) || {}).text;
+    if (!q || !q.trim()) return;
+    asking = true;
+    aiNb = nb;
+    const title = 'שאלה: ' + q.trim().slice(0, 60);
+    aiShow(title, null);
+    const token = aiToken;
+    try {
+      flushLive();
+      // עד 14 עמודים: כולם, או הקרובים לעמוד הפתוח
+      const ci = Math.max(0, nb.pages.findIndex((p) => p.id === curPage));
+      let pages = nb.pages.map((pg, i) => ({ pg, i }));
+      if (pages.length > 14) pages = pages.sort((a, b) => Math.abs(a.i - ci) - Math.abs(b.i - ci)).slice(0, 14).sort((a, b) => a.i - b.i);
+      const parts = [];
+      for (const { pg, i } of pages) {
+        parts.push({ text: 'עמוד ' + (i + 1) + ':' });
+        parts.push({ inlineData: { mimeType: 'image/jpeg', data: await pageJpeg(pg) } });
+      }
+      const txt = [];
+      for (const g of recGroups(nb)) {
+        if (g.some((m) => m.tr)) txt.push('=== תמלול ' + grpTitle(nb, g) + ' ===\n' + trText(g));
+        const s = g[0].sum;
+        if (s && s.a) txt.push('=== סיכום ' + grpTitle(nb, g) + ' ===\n' + s.a);
+      }
+      const ctx = txt.join('\n\n').slice(0, 400000);
+      if (ctx) parts.push({ text: ctx });
+      parts.push({ text: ASK_PROMPT + '\n\nהשאלה: ' + q.trim() });
+      const text = await gemini({ contents: [{ role: 'user', parts }] }, 300000);
+      if (token === aiToken) aiShow(title, text, null, () => askNotebook(q), 'שאלה שוב');
+    } catch (e) {
+      console.error(e);
+      if (token === aiToken) aiShow(title, null, aiErrText(e), () => askNotebook(q));
+    } finally { asking = false; }
+  }
+
   // ----- חלון התשובה (#aiDlg) -----
   const aiDlg = $('#aiDlg'), aiBody = $('#aiBody');
-  let aiToken = 0, aiText = '';
+  let aiToken = 0, aiText = '', aiTitleNow = '', aiNb = null; // aiNb: המחברת שהתשובה שייכת לה (ל"פתיחה ליד הדף")
   function aiMd(text) { // markdown פשוט: כותרות, מודגש, רשימות
     const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const inl = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -2092,6 +2196,8 @@
     else aiBody.innerHTML = err ? '<p class="ai-err"></p>' : '<p class="ai-wait">חושב…</p>';
     if (err) aiBody.firstChild.textContent = err;
     $('#aiCopy').hidden = !text;
+    $('#aiPin').hidden = !text;
+    aiTitleNow = title;
     const again = $('#aiRetry');
     again.hidden = !retry;
     again.textContent = retryLabel || 'נסה שוב';
@@ -5364,6 +5470,8 @@
     else if (cmd === 'pdfInk') inkConvertNb();
     else if (cmd === 'pdfExport') exportPdfMenu();
     else if (cmd === 'recs') recListMenu();
+    else if (cmd === 'sums') sumListMenu();
+    else if (cmd === 'ask') askNotebook();
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
@@ -5999,8 +6107,9 @@
         if (f) { store = f; holder = n; break; }
       }
     } else store = groups[0][0].sum;
-    const title = (multi ? groups.length + ' הקלטות · ' : '') + SUM_TITLE[kind];
+    const title = (multi ? groups.length + ' הקלטות · ' : grpTitle(nb, groups[0]) + ' · ') + SUM_TITLE[kind];
     const again = () => summarizeItems(items, kind, true);
+    aiNb = nb;
     if (!fresh && store && store[kind]) { aiShow(title, store[kind], null, again, 'סיכום מחדש'); return; }
     summing = true;
     aiShow(title, null);
@@ -6130,12 +6239,158 @@
           pb.setAttribute('aria-label', 'ניגון (פותח את המחברת)');
           pb.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.play + '"/></svg>';
           pb.addEventListener('click', () => playInNb(nb, first, 0));
-          row.append(cb, pb, info2);
+          const sbtn = document.createElement('button');
+          sbtn.className = 'lrec-sum';
+          sbtn.textContent = 'סיכום';
+          sbtn.disabled = live;
+          sbtn.addEventListener('click', async () => {
+            if (!done) { info('צריך קודם לתמלל את ההקלטה (הקשה על השורה).'); return; }
+            const s = first.sum || {};
+            const kind = await dialog({ title: nb.name + ' · ' + grpTitle(nb, g), list: [
+              { label: 'סיכום (רק מההרצאה)' + (s.a ? ' ✓' : ''), value: 'a' }, { label: 'סיכום מורחב (עם תוספות)' + (s.b ? ' ✓' : ''), value: 'b' }] });
+            if (kind === 'a' || kind === 'b') summarizeItems([{ nb, g }], kind);
+          });
+          row.append(cb, pb, info2, sbtn);
           box.appendChild(row);
         }
         libBody.appendChild(box);
       }
     }
+  }
+
+  // ===================== חלון צף ליד הדף (סיכום / תשובה): פתוח בזמן הכתיבה, אפשר להדביק לדף =====================
+  const sumPanel = $('#sumPanel'), spBody = $('#spBody');
+  let spText = '';
+  async function openSumPanel(title, text, nb) {
+    aiToken++; aiDlg.hidden = true;
+    if (trView) closeTr();
+    closeRecList();
+    if (!library.hidden) {
+      closeLibrary();
+      if (nb && nb !== curNb && nbAlive(nb)) { try { await openPage(nb.id, nb.last); } catch (e) { console.error(e); } }
+    }
+    spText = text;
+    $('#spTitle').textContent = title;
+    spBody.innerHTML = aiMd(text);
+    spBody.scrollTop = 0;
+    sumPanel.classList.remove('min');
+    sumPanel.hidden = false;
+  }
+  $('#aiPin').addEventListener('click', () => { if (aiText) openSumPanel(aiTitleNow, aiText, aiNb); });
+  $('#spClose').addEventListener('click', () => { sumPanel.hidden = true; });
+  $('#spMin').addEventListener('click', () => sumPanel.classList.toggle('min'));
+  // הזזה בגרירת הכותרת
+  (() => {
+    const head = $('#spHead');
+    let drag = null;
+    head.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      const r = sumPanel.getBoundingClientRect();
+      drag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
+      head.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    head.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const w = sumPanel.offsetWidth, h = sumPanel.offsetHeight;
+      sumPanel.style.left = Math.max(0, Math.min(window.innerWidth - w, e.clientX - drag.dx)) + 'px';
+      sumPanel.style.top = Math.max(0, Math.min(window.innerHeight - Math.min(h, 60), e.clientY - drag.dy)) + 'px';
+      sumPanel.style.right = 'auto';
+    });
+    const end = () => { drag = null; };
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+  })();
+  // מה שמסומן בחלון (אם יש). נקרא ב-pointerdown, לפני שהלחיצה מבטלת את הסימון
+  let spSel = '';
+  const panelSel = () => {
+    const s = window.getSelection && window.getSelection();
+    return s && !s.isCollapsed && spBody.contains(s.anchorNode) && spBody.contains(s.focusNode) ? s.toString().trim() : '';
+  };
+  for (const id of ['#spPaste', '#spCopy']) $(id).addEventListener('pointerdown', (e) => { spSel = panelSel(); e.preventDefault(); });
+  $('#spCopy').addEventListener('click', async () => {
+    const t = spSel || panelSel() || spText;
+    try { await navigator.clipboard.writeText(t); toast(spSel ? 'החלק המסומן הועתק' : 'הועתק'); } catch (e) { toast('לא הצלחתי להעתיק'); }
+    spSel = '';
+  });
+  $('#spPaste').addEventListener('click', () => {
+    const t = spSel || panelSel();
+    spSel = '';
+    pasteText(t || mdPlain(spText), !!t);
+  });
+  function mdPlain(md) { // בלי סימני markdown
+    return md.split('\n').map((ln) => ln.replace(/^\s*#{1,6}\s+/, '').replace(/^\s*[-*]\s+/, '• ').replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  // טקסט ← תמונה על הדף (גלישת שורות, שורה = משבצת), במרכז מה שרואים. אפשר להזיז / לשנות גודל / למחוק כמו תמונה
+  async function pasteText(text, part) {
+    if (!curPage || loading || !text) return;
+    if (viewOnly) setViewOnly(false);
+    flushLive(); clearSelection();
+    const vx0 = Math.max(0, -view.ox / view.s), vy0 = Math.max(0, -view.oy / view.s);
+    const vx1 = Math.min(PAGE_W, (W - view.ox) / view.s);
+    const maxW = Math.max(150, Math.min(PAGE_W * 0.85, (vx1 - vx0) * 0.9));
+    const fs = 15, gap = 25, pad = 4;
+    const font = (px, b) => (b ? 'bold ' : '') + px + 'px system-ui, "Segoe UI", Roboto, Arial, sans-serif';
+    const m = document.createElement('canvas').getContext('2d');
+    m.font = font(fs);
+    const out = []; // { t, rtl }
+    for (const para of text.split('\n')) {
+      const rtl = /[֐-׿]/.test(para) || !/[A-Za-z]/.test(para);
+      if (!para.trim()) { out.push({ t: '', rtl }); continue; }
+      let line = '';
+      for (const w of para.split(/\s+/)) {
+        const tryL = line ? line + ' ' + w : w;
+        if (line && m.measureText(tryL).width > maxW - pad * 2) { out.push({ t: line, rtl }); line = w; } else line = tryL;
+      }
+      if (line) out.push({ t: line, rtl });
+    }
+    while (out.length && !out[out.length - 1].t) out.pop();
+    const cw = Math.min(maxW, Math.max(...out.map((l) => m.measureText(l.t).width)) + pad * 2), chh = out.length * gap + pad;
+    const K = Math.max(1, Math.min(4, Math.sqrt(14e6 / (cw * chh))));
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(cw * K); c.height = Math.ceil(chh * K);
+    const g = c.getContext('2d');
+    g.scale(K, K);
+    g.font = font(fs); g.fillStyle = '#1d1f24'; g.textBaseline = 'middle';
+    out.forEach((l, i) => {
+      g.direction = l.rtl ? 'rtl' : 'ltr'; g.textAlign = l.rtl ? 'right' : 'left';
+      g.fillText(l.t, l.rtl ? cw - pad : pad, pad / 2 + i * gap + gap / 2);
+    });
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
+    // מיושר לשורות של הדף
+    const x = Math.max(0, Math.min(PAGE_W - cw, (vx0 + vx1) / 2 - cw / 2));
+    const y = Math.max(0, Math.round((vy0 + 40) / gap) * gap - pad / 2);
+    const im = makeImg({ id: newId(), page: curPage, blob, mime: 'image/png', cx: x + cw / 2, cy: y + chh / 2, iw: cw, ih: chh, ang: 0 });
+    commit({ add: [im], remove: [] });
+    sel = makeSel([im]);
+    updateUI();
+    render();
+    toast((part ? 'החלק המסומן הודבק' : 'הסיכום הודבק') + ' ✓ גוררים להזזה, פינה לשינוי גודל');
+  }
+  // "..." ← "סיכומים במחברת": כל הסיכומים השמורים (של הקלטה אחת, ומשותפים שכוללים הקלטה מכאן)
+  function nbSummaries(nb) {
+    const out = [], mine = new Set((nb.recs || []).map((m) => m.id));
+    for (const g of recGroups(nb)) {
+      const s = g[0].sum;
+      if (s && s.a) out.push({ title: grpTitle(nb, g) + ' · ' + SUM_TITLE.a, text: s.a });
+      if (s && s.b) out.push({ title: grpTitle(nb, g) + ' · ' + SUM_TITLE.b, text: s.b });
+    }
+    for (const n of lib.notebooks.values()) for (const x of n.msum || []) {
+      if (!x || !Array.isArray(x.ids) || !x.ids.some((id) => mine.has(id))) continue;
+      const lbl = 'סיכום משותף (' + x.ids.length + ' הקלטות)';
+      if (x.a) out.push({ title: lbl + ' · רק מההרצאות', text: x.a });
+      if (x.b) out.push({ title: lbl + ' · מורחב', text: x.b });
+    }
+    return out;
+  }
+  async function sumListMenu() {
+    const nb = curNb;
+    if (!nb) return;
+    const list = nbSummaries(nb);
+    if (!list.length) { info('אין סיכומים במחברת הזו עדיין.\nיוצרים ב-"..." ← "הקלטות במחברת" ← תמלול ← סיכום, או בספרייה ← הקלטות.'); return; }
+    const i = await dialog({ title: 'סיכומים במחברת\nנפתח בחלון ליד הדף, אפשר להמשיך לכתוב', list: list.map((x, k) => ({ label: x.title, value: String(k) })) });
+    if (i === null || i === undefined || i === false || !list[+i]) return;
+    openSumPanel(list[+i].title, list[+i].text, nb);
   }
 
   // ===================== הפעלה =====================
