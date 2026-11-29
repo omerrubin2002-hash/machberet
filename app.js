@@ -1982,10 +1982,18 @@
   // נגמרה המכסה החינמית של המודל: מנסים פעם אחת מודל קל עם מכסה משלו (מהיר, קצת פחות חכם)
   const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
   async function gemini(req, ms) {
-    try { return await gemini1(req, ms, aiModel()); } catch (e) {
+    try { return await gemini2(req, ms, aiModel()); } catch (e) {
       if (!(e && e.ai === 'quota') || aiModel() === GEMINI_FALLBACK) throw e;
       toast('המכסה של ' + aiModel() + ' נגמרה להיום, עובר ל-' + GEMINI_FALLBACK);
-      return gemini1(req, ms, GEMINI_FALLBACK);
+      return gemini2(req, ms, GEMINI_FALLBACK);
+    }
+  }
+  // עומס זמני אצל Google (500/503/504): מחכים רגע ומנסים פעם אחת שוב
+  async function gemini2(req, ms, model) {
+    try { return await gemini1(req, ms, model); } catch (e) {
+      if (!(e && e.ai === 'busy')) throw e;
+      await new Promise((r) => setTimeout(r, 4000));
+      return gemini1(req, ms, model);
     }
   }
   async function gemini1(req, ms, model) {
@@ -2001,7 +2009,13 @@
     let j = null;
     try { j = await r.json(); } catch (e) { /* דף HTML = הסקריפט לא מאושר */ }
     if (!j) throw aiErr('script');
-    if (j.error) { console.error('gemini', j); throw aiErr(j.error === 'gemini' ? (j.status === 429 ? 'quota' : j.status === 404 ? 'model' : 'gemini') : j.error === 'nokey' ? 'nokey' : j.error === 'key' ? 'script' : 'net', j.message); }
+    if (j.error) {
+      console.error('gemini', j);
+      const st = +j.status || 0;
+      const e = aiErr(j.error === 'gemini' ? (st === 429 ? 'quota' : st === 404 ? 'model' : st >= 500 ? 'busy' : st === 400 || st === 413 ? 'bad' : 'gemini') : j.error === 'nokey' ? 'nokey' : j.error === 'key' ? 'script' : 'net', j.message);
+      e.status = st || j.error;
+      throw e;
+    }
     if (!j.result) throw aiErr(j.token ? 'oldscript' : 'gemini'); // סקריפט ישן מחזיר טוקן במקום תשובה
     const c = j.result.candidates && j.result.candidates[0];
     const text = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
@@ -2009,7 +2023,7 @@
     return text;
   }
   function aiErrText(e) {
-    return ({
+    return (({
       noscript: 'צריך קודם חיבור קבוע (הגדרות ← Google Drive ← הדבקת קוד).',
       offline: 'אין אינטרנט כרגע. Gemini עובד רק עם אינטרנט.',
       net: 'לא הצלחתי לדבר עם Google.',
@@ -2022,14 +2036,17 @@
       model: 'שם המודל בהגדרות לא קיים (הגדרות ← Gemini).',
       safety: 'Gemini סירב לענות על זה.',
       empty: 'Gemini לא החזיר תשובה.',
-    })[e && e.ai] || 'משהו השתבש מול Gemini.';
+      busy: 'Gemini עמוס כרגע. אפשר לנסות שוב בעוד דקה.',
+      bad: 'Gemini לא קיבל את הבקשה (אולי גדולה מדי).',
+      gemini: 'Gemini החזיר שגיאה.',
+    })[e && e.ai] || 'משהו השתבש מול Gemini.') + (e && e.status ? ' (קוד ' + e.status + ')' : '');
   }
   // תמונה של מה שבתוך הלאסו (רקע PDF, תמונות וכתב), על רקע לבן, בצורה המדויקת של הלאסו
-  async function selectionJpeg() {
+  async function selectionJpeg(maxPx, quality) {
     const pg = curPg(), poly = sel.poly;
     let [x0, y0, x1, y1] = polyBox(poly);
     const pad = 8; x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
-    const k = Math.min(3, 1600 / Math.max(1, x1 - x0, y1 - y0));
+    const k = Math.min(3, (maxPx || 1600) / Math.max(1, x1 - x0, y1 - y0));
     await assetsReady(pg, images, PAGE_W * k);
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round((x1 - x0) * k)); c.height = Math.max(1, Math.round((y1 - y0) * k));
@@ -2046,7 +2063,7 @@
       for (const im of images) drawImg(g, im);
       for (const st of strokes) drawInk(g, st);
     } finally { inkDark = wasDark; }
-    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.9));
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', quality || 0.9));
     return blobB64(blob);
   }
   async function blobB64(blob) {
@@ -2067,9 +2084,12 @@
     aiShow('הסבר', null);
     const token = aiToken;
     try {
-      const data = await selectionJpeg();
+      const nb = curNb, data = await selectionJpeg();
+      let thumb = '';
+      try { thumb = 'data:image/jpeg;base64,' + await selectionJpeg(360, 0.6); } catch (e) { /* בלי תמונה קטנה */ }
       const text = await gemini({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: EXPLAIN_PROMPT }] }] });
-      if (token === aiToken) aiShow('הסבר', text);
+      const ent = logAi(nb, { kind: 'explain', a: text, img: thumb });
+      if (token === aiToken) aiShowLog(nb, ent);
     } catch (e) {
       console.error(e);
       if (token === aiToken) aiShow('הסבר', null, aiErrText(e), explainSelection);
@@ -2116,7 +2136,7 @@
   // ----- שאלה על המחברת: העמודים (כתמונות) + תמלולים וסיכומים, ותשובה בחלון -----
   async function pageJpeg(pg) {
     const d = await pageData(pg.id), H = pg.id === curPage ? PAGE_H : pageH(pg);
-    const k = Math.min(1100 / PAGE_W, 3000 / H);
+    const k = Math.min(900 / PAGE_W, 2200 / H);
     await assetsReady(pg, d.images, PAGE_W * k);
     const c = document.createElement('canvas');
     c.width = Math.round(PAGE_W * k); c.height = Math.round(H * k);
@@ -2130,7 +2150,7 @@
       for (const im of d.images) drawImg(g, im);
       for (const st of d.strokes) drawInk(g, st);
     } finally { inkDark = wasDark; }
-    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.8));
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.7));
     return blobB64(blob);
   }
   const ASK_PROMPT = 'אלה עמודים ממחברת של סטודנט (כתב יד, שקופיות), ולפעמים גם תמלולים וסיכומים של הקלטות מהשיעור. ' +
@@ -2151,26 +2171,36 @@
     const token = aiToken;
     try {
       flushLive();
-      // עד 14 עמודים: כולם, או הקרובים לעמוד הפתוח
+      // עד 10 עמודים: כולם, או הקרובים לעמוד הפתוח. Gemini דחה בקשה (400) = מנסים שוב עם פחות עמודים וטקסט
       const ci = Math.max(0, nb.pages.findIndex((p) => p.id === curPage));
-      let pages = nb.pages.map((pg, i) => ({ pg, i }));
-      if (pages.length > 14) pages = pages.sort((a, b) => Math.abs(a.i - ci) - Math.abs(b.i - ci)).slice(0, 14).sort((a, b) => a.i - b.i);
-      const parts = [];
-      for (const { pg, i } of pages) {
-        parts.push({ text: 'עמוד ' + (i + 1) + ':' });
-        parts.push({ inlineData: { mimeType: 'image/jpeg', data: await pageJpeg(pg) } });
-      }
+      const near = nb.pages.map((pg, i) => ({ pg, i })).sort((a, b) => Math.abs(a.i - ci) - Math.abs(b.i - ci));
+      const jpg = new Map();
       const txt = [];
       for (const g of recGroups(nb)) {
         if (g.some((m) => m.tr)) txt.push('=== תמלול ' + grpTitle(nb, g) + ' ===\n' + trText(g));
         const s = g[0].sum;
         if (s && s.a) txt.push('=== סיכום ' + grpTitle(nb, g) + ' ===\n' + s.a);
       }
-      const ctx = txt.join('\n\n').slice(0, 400000);
-      if (ctx) parts.push({ text: ctx });
-      parts.push({ text: ASK_PROMPT + '\n\nהשאלה: ' + q.trim() });
-      const text = await gemini({ contents: [{ role: 'user', parts }] }, 300000);
-      if (token === aiToken) aiShow(title, text, null, () => askNotebook(q), 'שאלה שוב');
+      const all = txt.join('\n\n');
+      let text = null;
+      for (const [maxP, maxT] of [[10, 150000], [5, 60000], [2, 20000]]) {
+        const pages = near.slice(0, maxP).sort((a, b) => a.i - b.i);
+        const parts = [];
+        for (const { pg, i } of pages) {
+          if (!jpg.has(pg.id)) jpg.set(pg.id, await pageJpeg(pg));
+          parts.push({ text: 'עמוד ' + (i + 1) + ':' });
+          parts.push({ inlineData: { mimeType: 'image/jpeg', data: jpg.get(pg.id) } });
+        }
+        const ctx = all.slice(0, maxT);
+        if (ctx) parts.push({ text: ctx });
+        parts.push({ text: ASK_PROMPT + (near.length > pages.length ? '\n(נשלחו רק ' + pages.length + ' עמודים מתוך ' + near.length + ', הקרובים לעמוד הפתוח.)' : '') + '\n\nהשאלה: ' + q.trim() });
+        try { text = await gemini({ contents: [{ role: 'user', parts }] }, 300000); break; } catch (e) {
+          if (!(e && e.ai === 'bad') || maxP === 2) throw e;
+          if (token === aiToken) toast('הבקשה גדולה מדי, שולח פחות עמודים…');
+        }
+      }
+      const ent = logAi(nb, { kind: 'ask', q: q.trim(), a: text });
+      if (token === aiToken) aiShowLog(nb, ent, () => askNotebook(q), 'שאלה שוב');
     } catch (e) {
       console.error(e);
       if (token === aiToken) aiShow(title, null, aiErrText(e), () => askNotebook(q));
@@ -2211,7 +2241,51 @@
     again.hidden = !retry;
     again.textContent = retryLabel || 'נסה שוב';
     again.onclick = retry ? () => retry() : null;
+    $('#aiDel').hidden = true;
     aiDlg.hidden = false;
+  }
+  // ----- היסטוריית Gemini: nb.aiLog = [{id, t, kind 'ask'|'explain', q?, a, img? (תמונה קטנה של הבחירה)}], החדש ראשון -----
+  const AI_LOG_MAX = 80;
+  function logAi(nb, ent) {
+    ent = Object.assign({ id: 'ai:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now() }, ent);
+    if (!ent.img) delete ent.img;
+    if (nb && lib.notebooks.has(nb.id)) {
+      nb.aiLog = [ent].concat(nb.aiLog || []).slice(0, AI_LOG_MAX);
+      saveRec('notebooks', nb);
+    }
+    return ent;
+  }
+  const aiLogTitle = (ent) => ent.kind === 'ask' ? 'שאלה: ' + (ent.q || '').slice(0, 60) : 'הסבר';
+  function aiShowLog(nb, ent, retry, retryLabel) {
+    aiNb = nb;
+    aiShow(aiLogTitle(ent), ent.a, null, retry, retryLabel);
+    if (ent.kind === 'ask' && ent.q && ent.q.length > 60) { // השאלה המלאה מעל התשובה
+      const p = document.createElement('p'); p.className = 'ai-q'; p.textContent = ent.q;
+      aiBody.insertBefore(p, aiBody.firstChild);
+    }
+    if (ent.img) {
+      const im = document.createElement('img'); im.className = 'ai-thumb'; im.src = ent.img; im.alt = '';
+      aiBody.insertBefore(im, aiBody.firstChild);
+    }
+    const del = $('#aiDel');
+    del.hidden = !(nb && (nb.aiLog || []).includes(ent));
+    del.onclick = async () => {
+      if (!await dialog({ title: 'למחוק מההיסטוריה?\n' + aiLogTitle(ent) + ' · ' + stampText(ent.t), ok: 'מחיקה', danger: true })) return;
+      nb.aiLog = (nb.aiLog || []).filter((x) => x !== ent);
+      saveRec('notebooks', nb);
+      aiToken++; aiDlg.hidden = true;
+      toast('נמחק מההיסטוריה');
+    };
+  }
+  // "..." ← "היסטוריית Gemini": הסברים ושאלות שנשאלו במחברת הזו
+  async function aiHistMenu() {
+    const nb = curNb;
+    if (!nb) return;
+    const list = nb.aiLog || [];
+    if (!list.length) { info('אין עדיין היסטוריה במחברת הזו.\nכאן יופיעו הסברים (לאסו ← לחיצה ארוכה ← "הסבר") ושאלות ("..." ← "שאלה על המחברת").'); return; }
+    const i = await dialog({ title: 'היסטוריית Gemini\nהקשה = פתיחת התשובה', list: list.map((x, k) => ({ label: (x.kind === 'ask' ? '❓ ' : '💡 ') + aiLogTitle(x) + ' · ' + stampText(x.t), value: String(k) })) });
+    if (i === null || i === undefined || i === false || !list[+i]) return;
+    aiShowLog(nb, list[+i]);
   }
   $('#aiClose').addEventListener('click', () => { aiToken++; aiDlg.hidden = true; });
   aiDlg.addEventListener('pointerdown', (e) => { if (e.target === aiDlg) { aiToken++; aiDlg.hidden = true; } }); // הקשה מחוץ לחלון = סגירה
@@ -4448,6 +4522,16 @@
           .map((x) => Object.assign({ ids: x.ids.slice() }, typeof x.a === 'string' ? { a: x.a } : {}, typeof x.b === 'string' ? { b: x.b } : {}));
         if (ms.length) r.msum = ms;
       }
+      if (Array.isArray(nb.aiLog)) { // היסטוריית Gemini
+        const al = nb.aiLog.filter((x) => x && (x.kind === 'ask' || x.kind === 'explain') && typeof x.a === 'string' && x.a && fin(x.t))
+          .slice(0, 80).map((x) => {
+            const o = { id: str(x.id, 'ai:' + x.t), t: x.t, kind: x.kind, a: x.a };
+            if (typeof x.q === 'string') o.q = x.q;
+            if (typeof x.img === 'string' && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(x.img)) o.img = x.img;
+            return o;
+          });
+        if (al.length) r.aiLog = al;
+      }
       r.trashed = +nb.trashed || 0; // תמיד נקבע: מחברת שנמצאת כאן בסל חוזרת מהסל לפי הגיבוי
       nbs.push(r);
     }
@@ -5482,6 +5566,7 @@
     else if (cmd === 'recs') recListMenu();
     else if (cmd === 'sums') sumListMenu();
     else if (cmd === 'ask') askNotebook();
+    else if (cmd === 'aihist') aiHistMenu();
     else if (cmd === 'fast') {
       settings.fastInk = !settings.fastInk;
       saveSettings();
