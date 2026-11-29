@@ -3631,8 +3631,8 @@
     if (!DRIVE_CLIENT_ID) {
       card([row('גיבוי ל-Google Drive', 'עוד לא הוגדר באפליקציה', document.createElement('span'))]);
     } else if (!d.on) {
-      card([
-        row('גיבוי אוטומטי ל-Google Drive', 'הגיבויים נשמרים בתיקייה "' + DRIVE_FOLDER + '". האפליקציה רואה רק את הקבצים שלה.', pill('חיבור', driveConnect)),
+      card([ // באפליקציה לאנדרואיד Google חוסמת התחברות במייל (דף לבן), לכן שם רק הדבקת קוד
+        ...(inkRec() ? [] : [row('גיבוי אוטומטי ל-Google Drive', 'הגיבויים נשמרים בתיקייה "' + DRIVE_FOLDER + '". האפליקציה רואה רק את הקבצים שלה.', pill('חיבור', driveConnect))]),
         row('חיבור קבוע (בלי להתחבר שוב)', 'הדבקת קוד החיבור מהסקריפט שלי ב-Google', pill('הדבקת קוד', drivePasteLink)),
         row('שחזור מגיבוי ב-Drive', 'מוסיף מהגיבוי, לא מוחק את מה שכבר כאן', pill('בחירה', driveRestore)),
       ]);
