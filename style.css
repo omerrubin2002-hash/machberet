@@ -249,6 +249,29 @@ body.nobar #bar { display: none; }
 #showBar svg { width: 18px; height: 18px; stroke-width: 2.4; }
 body.viewonly #bar .tool, body.viewonly #sizes, body.viewonly #colors, body.viewonly #undo, body.viewonly #redo { opacity: 0.35; }
 
+/* הקלטה */
+#recBtn { width: auto; min-width: 44px; padding: 0 6px; display: flex; align-items: center; justify-content: center; gap: 4px; }
+#recBtn.rec-on { color: #d32020; background: rgba(211, 32, 32, 0.1); }
+#recBtn.rec-on svg { animation: recPulse 1.4s ease-in-out infinite; }
+@keyframes recPulse { 50% { opacity: 0.35; } }
+#recTime { font-size: 14px; font-variant-numeric: tabular-nums; direction: ltr; }
+#recTime:empty { display: none; }
+#player {
+  flex: 0 0 auto; height: 50px; display: flex; align-items: center; gap: 6px; padding: 0 10px;
+  background: var(--bar); border-bottom: 1px solid var(--line);
+}
+#player[hidden] { display: none; }
+#plPlay { color: #1e4fd8; }
+#plPlay svg { fill: currentColor; }
+#plPlay .i-pause { display: none; fill: none; stroke-width: 3; }
+#plPlay.playing .i-play { display: none; }
+#plPlay.playing .i-pause { display: block; }
+.pl-track { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+#plSeek { flex: 1 1 auto; min-width: 60px; accent-color: #1e4fd8; height: 32px; }
+.pl-time { font-size: 13px; font-variant-numeric: tabular-nums; min-width: 38px; text-align: center; }
+.pl-skip { width: 44px; font: inherit; font-size: 13px; }
+#plList { width: auto; padding: 0 10px; font: inherit; font-size: 14px; white-space: nowrap; }
+
 #pagesBtn { width: auto; min-width: 52px; padding: 0 8px; font: inherit; font-size: 15px; font-variant-numeric: tabular-nums; }
 #pagesBtn span { direction: ltr; unicode-bidi: isolate; }
 
