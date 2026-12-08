@@ -8189,6 +8189,15 @@
   });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    const hadSw = !!navigator.serviceWorker.controller, bootAt = Date.now();
     navigator.serviceWorker.register('sw.js').catch(() => {});
+    // גרסה חדשה הותקנה ברקע: בשניות הראשונות אחרי הפתיחה (ולא באמצע כתיבה) טוענים מחדש מיד; אחרת היא תיפתח בפעם הבאה
+    navigator.serviceWorker.addEventListener('controllerchange', async () => {
+      if (!hadSw) return; // התקנה ראשונה: אין גרסה ישנה
+      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
+      flushLive();
+      try { await saveChain; } catch (e) { /* ignore */ }
+      location.reload();
+    });
   }
 })();
