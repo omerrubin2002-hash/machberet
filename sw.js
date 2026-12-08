@@ -1,5 +1,5 @@
-﻿// רשת קודם (כדי לקבל עדכונים מיד), ומטמון כשאין אינטרנט או כשהרשת איטית מדי
-const CACHE = 'machberet-v60';
+// מטמון קודם (פתיחה מהירה), עדכון דרך גרסה חדשה של הקובץ הזה
+const CACHE = 'machberet-v61';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable.png',
   './lib/pdf.min.js', './lib/pdf.worker.min.js', './lib/pdf-lib.min.js'];
@@ -17,29 +17,22 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-async function fromCache(req) {
-  const hit = await caches.match(req, { ignoreSearch: true });
-  if (hit) return hit;
-  if (req.mode === 'navigate') return caches.match('./index.html');
-  return Response.error();
-}
-
+// פתיחה מהירה: הקבצים נפתחים מיד מהמטמון של הגרסה הזו (בלי לחכות לרשת; קודם חיכינו עד 4 שניות לכל קובץ = מסך לבן).
+// עדכון: הדפדפן בודק את sw.js בכל פתיחה; גרסה חדשה (CACHE אחר) מורידה את כל הקבצים מראש, ואז האפליקציה נטענת מחדש לבד
+// (רק בשניות הראשונות אחרי הפתיחה, כשלא כותבים) או בפתיחה הבאה. כל הקבצים תמיד מאותה גרסה.
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith((async () => {
-    const net = fetch(req, { cache: 'no-cache' }).then((r) => {
-      if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
-      return r;
-    });
-    // אינטרנט חלש: אחרי 4 שניות פותחים מהמטמון (הרשת ממשיכה לעדכן ברקע)
-    const timer = new Promise((res) => setTimeout(() => res(null), 4000));
+    const c = await caches.open(CACHE);
+    const hit = (await c.match(req, { ignoreSearch: true })) || (req.mode === 'navigate' ? await c.match('./index.html') : null);
+    if (hit) return hit;
     try {
-      const r = await Promise.race([net, timer]);
-      if (r) return r;
-      return (await caches.match(req, { ignoreSearch: true })) || await net;
+      const r = await fetch(req);
+      if (r.ok) c.put(req, r.clone());
+      return r;
     } catch {
-      return fromCache(req);
+      return Response.error();
     }
   })());
 });
