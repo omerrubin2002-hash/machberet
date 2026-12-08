@@ -8142,6 +8142,8 @@
   inkDark = settings.dark;
   document.body.classList.toggle('dark', settings.dark);
   document.body.classList.toggle('nobar', settings.barHidden);
+  // באפליקציה לאנדרואיד: פס דק מעל הסרגל, כדי שהנקודות של ריבוי המשימות (One Vision) לא יסתירו כפתורים
+  document.body.classList.toggle('native', isNativeApp());
   showBar.hidden = !settings.barHidden;
   fillAllSizes();
   buildColors();
