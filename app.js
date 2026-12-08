@@ -15,6 +15,8 @@
   const PEN_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil'];
   const PEN_SIZES = [1.5, 2.5, 3.5, 5, 7, 10];   // עובי בסיס ביחידות דף (דף = 1000 יחידות רוחב)
   const PEN_DOTS = [3, 4.5, 6, 8, 10.5, 13];     // גודל הנקודה בכפתור
+  // עובי קו חדש. נובע רגיל דק ב-25% (בקשת המשתמש, 7.28); קווים שכבר נכתבו שומרים את העובי שלהם
+  const penSize = (type, i) => PEN_SIZES[i] * (type === 'fountain' ? 0.75 : 1);
   const PEN_DEFAULT_IDX = { felt: 2, fountain: 2, fine: 2, brush: 3, pencil: 2 };
   const HL_SIZES = [8, 12, 16, 22, 28, 36];
   const HL_DOTS = [6, 8, 10, 12, 14, 16];
@@ -1080,6 +1082,21 @@
     render();
   }
   window.addEventListener('resize', resize);
+  // גובה הסרגל (שורה אחת או שתיים במסך צר): התפריטים נפתחים מתחתיו, והדף מתאים את עצמו כשהגובה משתנה
+  (() => {
+    const bar = $('#bar');
+    let lastH = -1;
+    const upd = () => {
+      const h = bar.offsetHeight;
+      if (h === lastH) return;
+      const first = lastH < 0;
+      lastH = h;
+      document.documentElement.style.setProperty('--barH', h + 'px');
+      if (!first) requestAnimationFrame(resize);
+    };
+    if (window.ResizeObserver) new ResizeObserver(upd).observe(bar);
+    upd();
+  })();
 
   const wx = (cx) => (cx - stageLeft - view.ox) / view.s;
   const wy = (cy) => (cy - stageTop - view.oy) / view.s;
@@ -1276,7 +1293,7 @@
     live = {
       pointerId: e.pointerId, pts: [], arc: [], n: 0, next: 0, total: Infinity,
       type: hl ? 'hl' : settings.penType, color: k.color,
-      size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx],
+      size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx),
       smart: hl && settings.hl.mode === 'smart',
       hlPath: null, fast: false, t: Date.now(),
     };
@@ -1316,7 +1333,7 @@
       const raw = makeStroke({ type: 'hl', size: L.size, pts: L.pts });
       if (isScribble(raw)) {
         const hits = scribbleHits(raw).filter((s) => s.type === 'hl'); // מדגש מוחק רק מדגש, לא כתב
-        if (hits.length) { overlayDirty = true; clearOverlay(); commit({ add: [], remove: hits }); requestRender(); return; }
+        if (hits.length) { overlayDirty = true; clearOverlay(); commit({ add: [], remove: hits }); requestRender(); scribbleToast(); return; }
       }
       const st = makeStroke({ id: newId(), page: curPage, type: 'hl', color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.smart ? smartPts(L) : L.pts) });
       overlayDirty = true; clearOverlay();
@@ -1349,7 +1366,7 @@
     clearOverlay();
     if (isScribble(st)) {
       const hits = scribbleHits(st);
-      if (hits.length) { commit({ add: [], remove: hits }); requestRender(); return; }
+      if (hits.length) { commit({ add: [], remove: hits }); requestRender(); scribbleToast(); return; }
     }
     if (crossPages(st)) return;
     commit({ add: [st], remove: [] }, true);
@@ -1641,7 +1658,7 @@
     const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
     shapeLive = {
       pointerId: e.pointerId, x0: x, y0: y, kind: settings.shape.kind, st: null,
-      base: { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx], t: Date.now() },
+      base: { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() },
     };
   }
   function moveShape(x, y) {
@@ -1934,6 +1951,8 @@
 
   // ===================== שרבוט למחיקה =====================
   // שרבוט = תנועה הלוך-חזור (לפחות 4 שינויי כיוון) לאורך הציר הראשי של הקו
+  // כדי שמחיקה בשרבוט לא תיראה כמו "הקו נמחק לבד"
+  function scribbleToast() { toast('נמחק בשרבוט · ביטול מחזיר'); }
   function isScribble(st) {
     const n = st.n, p = st.pts;
     if (n < 10) return false;
@@ -1954,7 +1973,9 @@
     }
     const ext = hi - lo;
     if (ext < 8) return false;
-    const h = ext * 0.35;
+    // כל מעבר הלוך/חזור צריך לכסות לפחות חצי מהרוחב, ולפחות 5 החלפות כיוון:
+    // אחרת כתיבה רגילה מהירה (למשל אותיות בזיגזג) נחשבה בטעות לשרבוט ומחקה את הקו שלידה
+    const h = ext * 0.5;
     let dir = 0, ex = proj[0], turns = 0;
     const start = proj[0];
     for (let i = 1; i < n; i++) {
@@ -1967,7 +1988,7 @@
         if (t < ex) ex = t; else if (t - ex > h) { turns++; dir = 1; ex = t; }
       }
     }
-    return turns >= 4;
+    return turns >= 5;
   }
   function convexHull(p, n) {
     const pts = [];
@@ -3607,6 +3628,8 @@
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (asTouch(e)) { touchDown(e); return; }
     if (selDrag && selDrag.touch) cancelSelDrag(); // העט קודם לאצבע
+    // העט נגע שוב והקו הקודם עדיין "פתוח" (הרמת העט לא הגיעה): סוגרים אותו, ולא ממשיכים אותו לנקודה החדשה
+    if (e.pointerType === 'pen' && busy() && fingerPid === null) flushLive();
     if (busy() || loading || !curPage) return;
     if (e.pointerType === 'pen') {
       penIsDown = true; lastPenAt = performance.now();
@@ -3654,10 +3677,17 @@
     startStroke(e, x, y);
   }
 
+  // עט שלא נוגע במסך (ריחוף): אין לחיצה של הקצה (1) או של קצה המחק (32)
+  // (גם לחץ 0, ליתר ביטחון: מכשיר שלא מדווח buttons נכון לא יפסיק לכתוב)
+  const penHover = (ev) => ev.pointerType === 'pen' && !(ev.buttons & 33) && !(ev.pressure > 0);
   function onPenMove(e) {
     if (e.pointerType === 'pen') lastPenAt = Math.max(lastPenAt, performance.now() - (PALM_MS - HOVER_MS));
+    // העט כבר באוויר אבל הרמת העט לא הגיעה (קורה לפעמים): מסיימים את הקו עכשיו.
+    // אחרת הריחוף המשיך את הקו בלחץ האחרון (קו שנמשך לבד / נמרח)
+    if (penHover(e) && busy()) { onPenUp(e); return; }
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    const list = evs.length ? evs : [e];
+    const list = (evs.length ? evs : [e]).filter((ce) => !penHover(ce));
+    if (!list.length) return;
     if (live && e.pointerId === live.pointerId) {
       if (live.shaped) return; // כבר הפך לצורה (החזקה): שאר התנועה לא משנה
       for (const ce of list) addLivePoint(wx(ce.clientX), wy(ce.clientY), pressureOf(ce));
@@ -3762,8 +3792,22 @@
   });
 
   // ===================== סרגל =====================
-  const sizesEl = $('#sizes'), colorsEl = $('#colors'), palette = $('#palette'), menu = $('#menu');
-  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu') };
+  const colorsEl = $('#colors'), palette = $('#palette'), menu = $('#menu');
+  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu'), text: $('#textMenu') };
+  // הגדלים בתוך התפריט של כל כלי (הקשה על כלי שכבר נבחר), לא בסרגל: כך הסרגל נכנס במסך (7.28, בקשת המשתמש)
+  const sizeEls = { pen: $('#penSizes'), hl: $('#hlSizes'), text: $('#textSizes'), shape: $('#shapeSizes') };
+  const pickSize = (kind) => (i) => { ink(kind).sizeIdx = i; saveSettings(); updateUI(); tryRender(); };
+  function fillAllSizes() {
+    fillSizes(sizeEls.pen, 'pen', pickSize('pen'));
+    fillSizes(sizeEls.hl, 'hl', pickSize('hl'));
+    fillSizes(sizeEls.text, 'text', pickSize('text'));
+  }
+  // בכלי הצורות: הגדלים של העט או של המדגש (מה שהיה אחרון)
+  function shapeSizeKind() {
+    const k = settings.lastInk === 'hl' ? 'hl' : 'pen', el = sizeEls.shape;
+    if (el.dataset.kind !== k) { el.dataset.kind = k; fillSizes(el, k, (i) => pickSize(shapeSizeKind())(i)); }
+    return k;
+  }
 
   function setTool(t) {
     if (t !== 'lasso') clearSelection();
@@ -3771,7 +3815,7 @@
     settings.tool = t;
     if (t === 'pen' || t === 'hl') settings.lastInk = t;
     saveSettings();
-    if (inkTool() !== prev) { fillSizes(sizesEl, inkTool(), pickBarSize); buildColors(); }
+    if (inkTool() !== prev) buildColors();
     updateUI();
   }
   // לחיצה על גודל/צבע כשהכלי הוא מחק או לאסו: חוזרים לעט/מדגש האחרון
@@ -3803,7 +3847,6 @@
     });
   }
 
-  function pickBarSize(i) { const k = useInk(); ink(k).sizeIdx = i; saveSettings(); updateUI(); tryRender(); }
 
   function setInkColor(c) {
     const k = useInk();
@@ -3981,18 +4024,21 @@
   }
 
   function updateUI() {
-    const k = inkTool(), inkActive = settings.tool === k, it = ink(k);
+    const k = inkTool(), it = ink(k);
     document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === settings.tool));
     pops.lasso.querySelectorAll('[data-lmode]').forEach((b) => b.classList.toggle('active', b.dataset.lmode === settings.lassoMode));
     [...colorsEl.children].forEach((b) => b.classList.toggle('active', b.dataset.color === it.color));
     $('#selGroup').hidden = !sel;
     // בזמן בחירה: גדלים וצבעים מוסתרים, כדי שכפתורי הבחירה ייכנסו בסרגל גם במסך צר
-    sizesEl.hidden = colorsEl.hidden = !!sel;
+    colorsEl.hidden = !!sel;
     $('#imgCrop').hidden = $('#imgRot').hidden = !(sel && sel.img);
     $('#imgCrop').classList.toggle('active', !!(sel && sel.crop));
     // תפריט העט
     pops.pen.querySelectorAll('[data-ptype]').forEach((b) => b.classList.toggle('active', b.dataset.ptype === settings.penType));
-    paintSizes(sizesEl, k, inkActive || settings.tool === 'shape');
+    paintSizes(sizeEls.pen, 'pen', true);
+    paintSizes(sizeEls.hl, 'hl', true);
+    paintSizes(sizeEls.text, 'text', true);
+    paintSizes(sizeEls.shape, shapeSizeKind(), true);
     // תפריט המדגש
     pops.hl.querySelectorAll('[data-hmode]').forEach((b) => b.classList.toggle('active', b.dataset.hmode === settings.hl.mode));
     // תפריט הצורות
@@ -4110,7 +4156,7 @@
     const sh = buildShape(kind, cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2);
     settings.shape.snap = snap;
     const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
-    const st = shapeStroke(sh, { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : PEN_SIZES[k.sizeIdx], t: Date.now() });
+    const st = shapeStroke(sh, { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() });
     clearSelection();
     commit({ add: [st], remove: [] });
     shapeEdit = { st };
@@ -4143,7 +4189,7 @@
     const pen = settings.pens[settings.penType];
     const list = tryLive ? tryStrokes.concat([tryLive.pts]) : tryStrokes;
     for (const pts of list) {
-      const st = makeStroke({ type: settings.penType, color: pen.color, size: PEN_SIZES[pen.sizeIdx], pts });
+      const st = makeStroke({ type: settings.penType, color: pen.color, size: penSize(settings.penType, pen.sizeIdx), pts });
       c.save(); drawInk(c, st); c.restore();
     }
     tryHint.hidden = list.length > 0;
@@ -6900,7 +6946,7 @@
     if (!menu.hidden && !menu.contains(t) && !t.closest('#more')) closeMenu();
     if (!palette.hidden && !palette.contains(t) && !t.closest('.swatch.add')) closePalette();
     // החלפת גודל/צבע בסרגל לא סוגרת את תפריט העט, כדי לראות את השינוי ב"נסה כאן"
-    const keepPen = t.closest('#sizes') || t.closest('.swatch:not(.add)');
+    const keepPen = t.closest('.swatch:not(.add)');
     for (const [k, el] of Object.entries(pops)) {
       if (k === 'pen' && keepPen) continue;
       if (!el.hidden && !el.contains(t) && !t.closest('[data-tool=' + k + ']')) el.hidden = true;
@@ -8097,7 +8143,7 @@
   document.body.classList.toggle('dark', settings.dark);
   document.body.classList.toggle('nobar', settings.barHidden);
   showBar.hidden = !settings.barHidden;
-  fillSizes(sizesEl, inkTool(), pickBarSize);
+  fillAllSizes();
   buildColors();
   updateUI();
   updateUndoUI();
