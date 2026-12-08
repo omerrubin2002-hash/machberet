@@ -47,8 +47,6 @@
     </button>
   </div>
   <div class="sep"></div>
-  <div class="group" id="sizes"></div>
-  <div class="sep"></div>
   <div class="group" id="colors"></div>
   <div class="sep"></div>
   <div class="group" id="extraTools">
@@ -145,7 +143,7 @@
     <button data-cmd="pdfExport">ייצוא ל-PDF</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.27</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.28</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -156,6 +154,7 @@
     <button data-ptype="brush">מכחול</button>
     <button data-ptype="pencil">עיפרון</button>
   </div>
+  <div class="psizes" id="penSizes"></div>
   <div class="try">
     <canvas id="tryC"></canvas>
     <span class="try-hint" id="tryHint">נסה כאן</span>
@@ -167,6 +166,11 @@
     <button data-hmode="free">חופשי</button>
     <button data-hmode="smart">חכם (פס ישר)</button>
   </div>
+  <div class="psizes" id="hlSizes"></div>
+</div>
+<div id="textMenu" class="pop" hidden>
+  <div class="menu-label">גודל הטקסט</div>
+  <div class="psizes" id="textSizes"></div>
 </div>
 <div id="lassoMenu" class="pop" hidden>
   <div class="seg">
@@ -175,6 +179,7 @@
   </div>
 </div>
 <div id="shapeMenu" class="pop" hidden>
+  <div class="psizes" id="shapeSizes"></div>
   <div class="seg">
     <button data-shape="line">קו</button>
     <button data-shape="arrow">חץ</button>
