@@ -278,6 +278,8 @@ svg.flip { transform: scaleX(-1); }
 /* ===== שלב 3: מחברות ===== */
 body.dark { --desk: #121214; }
 body.nobar #bar { display: none; }
+/* אנדרואיד: מקום לנקודות של ריבוי המשימות שהמערכת מציירת בראש המסך. באותו צבע כמו הסרגל, כדי שלא ייראה כפס נפרד */
+body.native #bar { padding-top: 14px; }
 #showBar {
   position: absolute; top: 0; left: 50%; transform: translateX(-50%);
   width: 64px; height: 20px; border-radius: 0 0 10px 10px; z-index: 5;
