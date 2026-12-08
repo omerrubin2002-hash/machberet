@@ -26,15 +26,14 @@ body {
 }
 #bar {
   flex: 0 0 auto;
-  height: 56px;
+  min-height: 56px;
   display: flex;
+  flex-wrap: wrap; /* מסך צר (מסך מפוצל, לאורך): הסרגל יורד לשורה שנייה במקום לזוז הצידה ולהסתיר כפתורים */
   align-items: center;
-  gap: 6px;
+  gap: 0 6px;
   padding: 0 10px;
   background: var(--bar);
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 #bar::-webkit-scrollbar { display: none; }
 .group { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
@@ -76,7 +75,7 @@ svg.flip { transform: scaleX(-1); }
 
 #menu {
   position: absolute;
-  top: 60px;
+  top: calc(var(--barH, 56px) + 4px);
   left: 10px;
   z-index: 10;
   background: #fff;
@@ -154,7 +153,7 @@ svg.flip { transform: scaleX(-1); }
 
 #palette {
   position: absolute;
-  top: 60px;
+  top: calc(var(--barH, 56px) + 4px);
   z-index: 10;
   background: #fff;
   border: 1px solid var(--line);
@@ -209,7 +208,7 @@ svg.flip { transform: scaleX(-1); }
 
 .pop {
   position: absolute;
-  top: 60px;
+  top: calc(var(--barH, 56px) + 4px);
   z-index: 10;
   background: #fff;
   border: 1px solid var(--line);
@@ -224,6 +223,7 @@ svg.flip { transform: scaleX(-1); }
 .pop[hidden], .group[hidden], .try-hint[hidden] { display: none; }
 #penMenu, #hlMenu { width: 300px; }
 #penMenu { width: 360px; }
+#textMenu { width: 300px; }
 #shapeMenu { width: 420px; max-width: calc(100vw - 16px); }
 #shapeMenu .seg button { font-size: 14px; }
 #shapeMenu .menu-label { padding: 8px 4px 4px; }
@@ -394,7 +394,7 @@ body.dark .sp-btns { border-color: #3a3b40; }
 #pagesBtn span { direction: ltr; unicode-bidi: isolate; }
 
 #pagesPanel {
-  position: absolute; top: 57px; left: 0; bottom: 0; width: 210px; z-index: 12;
+  position: absolute; top: calc(var(--barH, 56px) + 1px); left: 0; bottom: 0; width: 210px; z-index: 12;
   background: var(--bar); border-right: 1px solid var(--line);
   box-shadow: 4px 0 20px rgba(0, 0, 0, 0.12);
   display: flex; flex-direction: column;
@@ -613,3 +613,14 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
 .dlg-btns button.ok { background: #1e4fd8; color: #fff; }
 .dlg-btns button.ok.danger { background: #b3261e; color: #fff; }
 .dlg-input[hidden], .dlg-seg[hidden], .dlg-list[hidden] { display: none; }
+
+/* מסך צר: כפתורים קטנים יותר בסרגל, כדי שיירד לשורה שנייה רק כשבאמת צריך */
+@media (max-width: 900px) {
+  #bar { gap: 0 3px; padding: 0 6px; }
+  #bar button { width: 38px; height: 44px; }
+  #bar .swatch { width: 30px; }
+  #bar .swatch span { width: 22px; height: 22px; }
+  #bar .sep { margin: 0 2px; }
+  #bar #pagesBtn { width: auto; min-width: 44px; }
+  #bar #recBtn { width: auto; min-width: 38px; }
+}
