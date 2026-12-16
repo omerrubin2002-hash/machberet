@@ -314,8 +314,9 @@
   function addCapsule(path, x1, y1, r1, x2, y2, r2) {
     const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy);
     if (d > Math.abs(r1 - r2) + 1e-6) {
-      const th = Math.atan2(dy, dx), al = Math.acos((r1 - r2) / d);
-      const c1 = Math.cos(th + al), s1 = Math.sin(th + al), c2 = Math.cos(th - al), s2 = Math.sin(th - al);
+      // כיווני המשיקים בעזרת וקטור יחידה (כמו cos/sin של זווית הקו ± הזווית של הפרש הרדיוסים, בלי טריגונומטריה: פי ~2.5 מהר)
+      const ux = dx / d, uy = dy / d, ca = (r1 - r2) / d, sa = Math.sqrt(Math.max(0, 1 - ca * ca));
+      const c1 = ux * ca - uy * sa, s1 = uy * ca + ux * sa, c2 = ux * ca + uy * sa, s2 = uy * ca - ux * sa;
       const ax1 = x1 + r1 * c1, ay1 = y1 + r1 * s1, bx1 = x2 + r2 * c1, by1 = y2 + r2 * s1;
       const bx2 = x2 + r2 * c2, by2 = y2 + r2 * s2, ax2 = x1 + r1 * c2, ay2 = y1 + r1 * s2;
       const area = (ax1 * by1 - bx1 * ay1) + (bx1 * by2 - bx2 * by1) + (bx2 * ay2 - ax2 * by2) + (ax2 * ay1 - ax1 * ay2);
@@ -648,7 +649,7 @@
     if (assetRaf) return;
     assetRaf = requestAnimationFrame(() => {
       assetRaf = 0;
-      for (const o of others.values()) o.cache = null;
+      for (const o of others.values()) freeOther(o);
       invalidateCache(); requestRender();
     });
   }
@@ -844,6 +845,14 @@
   // ונגיעה בעט בעמוד אחר (או גלילה אליו) הופכת אותו לפעיל בלי שהמסך זז.
   const GAP = 30;
   const others = new Map(); // id -> { strokes, cache }
+  // שחרור התמונה של עמוד שכן מיד (באנדרואיד הזיכרון של קנבס משתחרר רק כשהגודל מתאפס). לא את התמונה שמוצגת עכשיו
+  function freeOther(info) {
+    if (!info) return;
+    if (info.cache && info.cache !== cache) info.cache.width = 0;
+    info.cache = null;
+  }
+  function dropOther(id) { freeOther(others.get(id)); others.delete(id); }
+  function clearOthers() { for (const o of others.values()) freeOther(o); others.clear(); }
   const contOn = () => !!(settings.continuous && curNb && !loading);
   function withH(h, fn, w) {
     const sv = PAGE_H, sw = PAGE_W; PAGE_H = h; PAGE_W = w || PAGE_W0;
@@ -945,7 +954,7 @@
     const i = curNb.pages.findIndex((p) => p.id === curPage);
     for (const id of [...others.keys()]) {
       const j = curNb.pages.findIndex((p) => p.id === id);
-      if (j < 0 || Math.abs(j - i) > 2) others.delete(id);
+      if (j < 0 || Math.abs(j - i) > 2) dropOther(id);
     }
   }
   // הופך עמוד אחר לפעיל; התצוגה מתוקנת כך שהמסך לא זז
@@ -1057,7 +1066,7 @@
     clearTimeout(cacheTimer);
     cacheTimer = setTimeout(() => {
       if (cacheValid && !cacheLow) return;
-      if (live || eraseState || lassoLive || selDrag || gesture || inertia) { scheduleCache(); return; }
+      if (live || eraseState || lassoLive || selDrag || gesture || inertia || shapeLive || laserLive || penIsDown) { scheduleCache(); return; }
       buildCache();
     }, 700);
   }
@@ -1405,10 +1414,15 @@
       const orig = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
       if (L.fast) hideInkSoon();
       overlayDirty = true; clearOverlay();
-      commit({ add: [orig], remove: [] });
-      const st = shapeStroke(L.shaped, L), join = L.shaped.join;
+      const st = shapeStroke(L.shaped, L), join = L.shaped.join, joined = join && strokes.includes(join) ? [join] : []; // ראש חץ ליד קו: הקו הישן הופך לחץ
       renderHide = null;
-      commit({ add: [st], remove: [orig].concat(join && strokes.includes(join) ? [join] : []) }); // ראש חץ ליד קו: הקו הישן הופך לחץ
+      // שתי פעולות ביטול כמו קודם (הוספת הקו המקורי, ואז החלפתו בצורה), אבל הקו המקורי לא נכתב למאגר ולא לתמונת
+      // העמוד: נשמרת רק הצורה (פעם אחת במקום שלוש, ובלי לצייר את כל העמוד מחדש)
+      pushAction({ add: [orig], remove: [] });
+      removeStrokes(joined);
+      addStrokes([st]);
+      pushAction({ add: [st], remove: [orig].concat(joined) });
+      maybeGrow([st]);
 
       shapeEdit = { st };
       render();
@@ -1416,7 +1430,7 @@
     }
     const st = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
     let p;
-    if (tapers(st.type) && st.total * 0.45 < brushTL(st.size, st.type)) p = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש
+    if (tapers(st.type) && st.total * 0.45 < brushTL(st.size, st.type)) p = st.path = buildPath(st); // קו קצר: ההתחדדות משתנה, מציירים מחדש (ונשמר, לא לבנות שוב)
     else {
       p = new Path2D();
       for (let i = L.next; i < L.n - 1; i++) emitSegment(p, st.pts, st.n, i, st);
@@ -1480,7 +1494,7 @@
     persist(() => DB.put(list));
     for (const s2 of list) {
       const info = others.get(s2.page);
-      if (info && info.strokes) { info.strokes.push(s2); info.strokes.sort((a, b) => a.id - b.id); info.cache = null; }
+      if (info && info.strokes) { info.strokes.push(s2); info.strokes.sort((a, b) => a.id - b.id); freeOther(info); }
     }
     if (curNb) { curNb.updated = Date.now(); saveRec('notebooks', curNb); }
     requestRender();
@@ -1490,7 +1504,7 @@
     const ids = new Set(list.map((s) => s.id));
     for (const s2 of list) {
       const info = others.get(s2.page);
-      if (info && info.strokes) { info.strokes = info.strokes.filter((s) => !ids.has(s.id)); info.cache = null; }
+      if (info && info.strokes) { info.strokes = info.strokes.filter((s) => !ids.has(s.id)); freeOther(info); }
     }
     requestRender();
   }
@@ -2215,7 +2229,7 @@
     const R = eraseState.R / view.s, hits = [];
     // טקסט שהומר מכתב יד נמחק כולו כשהמחק עובר עליו (בשני המצבים). תמונות רגילות לא נמחקות במחק.
     const texts = images.filter((im) => im.ink && im.page === curPage && hitTextImg(im, x1, y1, x2, y2, R));
-    if (texts.length) { texts.forEach(eraseTrackRemoved); removeStrokes(texts); render(); }
+    if (texts.length) { texts.forEach(eraseTrackRemoved); removeStrokes(texts); } // (removeStrokes כבר מבקש ציור בפריים הבא)
     for (const st of strokes) if (hitStrokeSeg(st, x1, y1, x2, y2, R)) hits.push(st);
     if (!hits.length) return;
     if (settings.eraserMode === 'stroke') {
@@ -4855,7 +4869,7 @@
     recOnOpen(nbId);
     const tok = ++loadToken;
     loading = true;
-    others.clear();
+    clearOthers();
     curNb = nb; curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); PAGE_W = pageW(pg);
     settings.nb = nb.id; settings.page = pg.id; saveSettings();
     if (nb.last !== pg.id) { nb.last = pg.id; saveRec('notebooks', nb); }
@@ -5119,7 +5133,7 @@
     saveRec('notebooks', nb);
     persist(() => DB.delPages([pg.id]));
     histories.delete(pg.id);
-    others.delete(pg.id);
+    dropOther(pg.id);
     setThumbUrl(pg.id, null);
     if (isCur) { curPage = null; await openPage(nb.id, nb.pages[Math.min(i, nb.pages.length - 1)].id); }
     updatePageUI();
@@ -5138,7 +5152,7 @@
   function applyDark() {
     inkDark = settings.dark;
     document.body.classList.toggle('dark', settings.dark);
-    for (const o of others.values()) o.cache = null;
+    for (const o of others.values()) freeOther(o);
     invalidateCache(); render();
   }
   function setViewOnly(on) {
@@ -7082,6 +7096,7 @@
       g.drawImage(bmp, 0, 0, c.width, c.height);
       out = await new Promise((res) => c.toBlob(res, png ? 'image/png' : 'image/jpeg', 0.9));
       w = c.width; h = c.height;
+      c.width = 0; // שחרור זיכרון מיד
     }
     if (bmp.close) bmp.close();
     if (!out) throw new Error('encode');
@@ -7231,6 +7246,7 @@
       if (!png) { g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); }
       g.drawImage(b, c[0] * b.width, c[1] * b.height, (c[2] - c[0]) * b.width, (c[3] - c[1]) * b.height, 0, 0, cv.width, cv.height);
       const blob = await new Promise((res) => cv.toBlob(res, png ? 'image/png' : 'image/jpeg', 0.92));
+      cv.width = 0; // שחרור זיכרון מיד (בייצוא PDF עם הרבה תמונות)
       if (!blob) throw new Error('encode');
       bytes = new Uint8Array(await blob.arrayBuffer());
     }
@@ -7257,6 +7273,7 @@
     const g = c.getContext('2d');
     g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
     await p.render({ canvasContext: g, viewport: vp }).promise;
+    p.cleanup(); // משאבי העמוד ב-pdf.js
     const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
     c.width = 0;
     if (!blob) throw new Error('encode');
@@ -7373,7 +7390,7 @@
     if (cmd === 'fit') { fitWidth(); render(); }
     else if (cmd === 'cont') {
       settings.continuous = !settings.continuous; saveSettings();
-      others.clear(); clampView(); render();
+      clearOthers(); clampView(); render();
       toast(settings.continuous ? 'גלילה רציפה: העמודים אחד אחרי השני' : 'עמוד אחד בכל פעם');
     } else if (cmd === 'fav') { const pg = curPg(); if (pg) { pg.fav = !pg.fav; saveRec('notebooks', curNb); toast(pg.fav ? 'העמוד נוסף למועדפים ★' : 'העמוד הוסר מהמועדפים'); } }
     else if (cmd === 'inf') toggleInf();
