@@ -3904,11 +3904,11 @@
     if (activeIds().length) { if (!gesture.frozen) rebase(); return; }
     const g = gesture, T = tap;
     gesture = null; tap = null;
-    // הקשה קצרה בלי תזוזה: שתי אצבעות = ביטול. שלוש אצבעות לא עושות כלום (שחזור בשלוש בוטל, 29.11)
+    // הקשה קצרה בלי תזוזה בשתיים/שלוש אצבעות: לא עושה כלום (רק מחזירה את התצוגה). ביטול בשתי אצבעות הוסר ב-7.43:
+    // כף יד / אצבעות שנגעו בטעות מחקו כתב
     if (T && !T.invalid && !T.moved && (T.max === 2 || T.max === 3) && performance.now() - T.start < TAP_MS) {
       restoreStartView(g);
       render();
-      if (T.max === 2) { const n0 = undoStack.length; undo(); if (undoStack.length < n0) toast('בוטל (הקשה בשתי אצבעות) · ↷ מחזיר'); }
       return;
     }
     // הקשה באצבע אחת על כתב שנכתב בזמן הקלטה: ניגון מהרגע שבו נכתב
