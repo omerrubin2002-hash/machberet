@@ -3390,6 +3390,7 @@
     gesture.ids = ids;
     gesture.base = { s: view.s, ox: view.ox, oy: view.oy, pts: ids.map((id) => ({ x: touches.get(id).x, y: touches.get(id).y })) };
     if (ids.length > 1) gesture.pinched = true;
+    gesture.pinchGo = false; // זום מתחיל רק אחרי תזוזה אמיתית (כף יד שנחה ברעד קטן לא מקפיצה את הדף)
     gesture.samples = [];
   }
   function stopInertia() { if (inertia) { cancelAnimationFrame(inertia); inertia = 0; } }
@@ -3418,7 +3419,11 @@
       }
     }
     if (n === 1) { tap = { start: now, max: 1, moved: false, invalid: false }; armLongPress(e, 'page'); }
-    else if (tap) tap.max = Math.max(tap.max, n);
+    else if (tap) {
+      tap.max = Math.max(tap.max, n);
+      // הקשה אמיתית בשתי אצבעות: שתיהן נוגעות כמעט יחד. מגע שני שמגיע מאוחר = כף יד / יד שנשענת, לא ביטול
+      if (n === 2 && now - tap.start > 200) tap.invalid = true;
+    }
     if (n >= 4 && tap) tap.invalid = true; // יותר מדי נקודות מגע = כף יד
     stopInertia();
     if (!gesture) gesture = newGesture(now);
@@ -3459,6 +3464,11 @@
       const t1 = touches.get(gesture.ids[1]);
       const d0 = Math.hypot(b.pts[1].x - b.pts[0].x, b.pts[1].y - b.pts[0].y) || 1;
       const d = Math.hypot(t1.x - t0.x, t1.y - t0.y);
+      if (!gesture.pinchGo) { // עד שהאצבעות באמת זזות: הדף לא זז (בלי ריצוד)
+        const mm = Math.hypot((t0.x + t1.x - b.pts[0].x - b.pts[1].x) / 2, (t0.y + t1.y - b.pts[0].y - b.pts[1].y) / 2);
+        if (Math.abs(d - d0) < TOUCH_SLOP && mm < TOUCH_SLOP) return;
+        rebase(); gesture.pinchGo = true; return;
+      }
       const m0x = (b.pts[0].x + b.pts[1].x) / 2 - stageLeft, m0y = (b.pts[0].y + b.pts[1].y) / 2 - stageTop;
       const mx = (t0.x + t1.x) / 2 - stageLeft, my = (t0.y + t1.y) / 2 - stageTop;
       const s = clampScale(b.s * d / d0);
@@ -3536,11 +3546,11 @@
     if (activeIds().length) { if (!gesture.frozen) rebase(); return; }
     const g = gesture, T = tap;
     gesture = null; tap = null;
-    // הקשה קצרה בלי תזוזה: שתי אצבעות = ביטול, שלוש = שחזור
+    // הקשה קצרה בלי תזוזה: שתי אצבעות = ביטול. שלוש אצבעות לא עושות כלום (שחזור בשלוש בוטל, 29.11)
     if (T && !T.invalid && !T.moved && (T.max === 2 || T.max === 3) && performance.now() - T.start < TAP_MS) {
       restoreStartView(g);
       render();
-      if (T.max === 2) undo(); else redo();
+      if (T.max === 2) { const n0 = undoStack.length; undo(); if (undoStack.length < n0) toast('בוטל (הקשה בשתי אצבעות) · ↷ מחזיר'); }
       return;
     }
     // הקשה באצבע אחת על כתב שנכתב בזמן הקלטה: ניגון מהרגע שבו נכתב
@@ -3873,8 +3883,9 @@
     if (i < 0) { colorEdit.hidden = true; return; }
     if (list.length <= 1) return;
     list.splice(i, 1);
-    const it = ink(inkTool());
-    if (it.color === c) it.color = list[0];
+    // כל מי שהשתמש בצבע שנמחק עובר לצבע הראשון: כל סוגי העט + ההקלדה (רשימת העט), או המדגש
+    const users = list === settings.hlColors ? [settings.hl] : Object.values(settings.pens).concat([settings.text]);
+    for (const it of users) if (it.color === c) it.color = list[0];
     colorEdit.hidden = true;
     saveSettings(); buildColors(); updateUI(); tryRender();
   }));
