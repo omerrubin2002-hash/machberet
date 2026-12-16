@@ -366,8 +366,13 @@
     return st;
   }
   const SHAPE_NPTS = { line: 4, arrow: 4, rect: 4, ellipse: 4, tri: 6, quad: 8 };
+  // צורה חופשית מהחזקת העט: pl = קו שבור פתוח (3-8 נקודות), pg = מצולע סגור (5-8 פינות)
+  const SHAPE_VAR = { pl: [6, 16], pg: [10, 16] };
   function validShape(s) {
-    return !!(s && SHAPE_NPTS[s.k] && s.p && s.p.length === SHAPE_NPTS[s.k] && Array.prototype.every.call(s.p, (v) => typeof v === 'number' && isFinite(v)));
+    if (!s || !s.p) return false;
+    const n = s.p.length, v = SHAPE_VAR[s.k];
+    if (!(v ? n >= v[0] && n <= v[1] && n % 2 === 0 : SHAPE_NPTS[s.k] === n)) return false;
+    return Array.prototype.every.call(s.p, (x) => typeof x === 'number' && isFinite(x));
   }
 
   // ===================== תמונות =====================
@@ -1064,8 +1069,9 @@
     clampView();
   }
 
-  function resize() {
-    const r = stage.getBoundingClientRect();
+  // fromBar: גובה הסרגל השתנה (שורה שנייה נוספה/ירדה): הדף נשאר בדיוק באותו מקום במסך, בלי קפיצה
+  function resize(fromBar) {
+    const r = stage.getBoundingClientRect(), oldTop = stageTop;
     let cx = 0, cy = 0;
     if (!firstLayout) { cx = (W / 2 - view.ox) / view.s; cy = (H / 2 - view.oy) / view.s; }
     W = r.width; H = r.height; stageLeft = r.left; stageTop = r.top;
@@ -1074,6 +1080,7 @@
     overlayDirty = false;
     invalidateCache();
     if (firstLayout) { fitWidth(); firstLayout = false; }
+    else if (fromBar === true) { view.s = clampScale(view.s); view.oy -= r.top - oldTop; clampView(); }
     else {
       view.s = clampScale(view.s);
       view.ox = W / 2 - cx * view.s; view.oy = H / 2 - cy * view.s;
@@ -1092,7 +1099,7 @@
       const first = lastH < 0;
       lastH = h;
       document.documentElement.style.setProperty('--barH', h + 'px');
-      if (!first) requestAnimationFrame(resize);
+      if (!first) resize(true); // מיד (לפני שהמסך מצויר), אחרת לפריים אחד הדף מוצג מתוח/מוזז
     };
     if (window.ResizeObserver) new ResizeObserver(upd).observe(bar);
     upd();
@@ -1348,8 +1355,10 @@
       if (L.fast) hideInkSoon();
       overlayDirty = true; clearOverlay();
       commit({ add: [orig], remove: [] });
-      const st = shapeStroke(L.shaped, L);
-      commit({ add: [st], remove: [orig] });
+      const st = shapeStroke(L.shaped, L), join = L.shaped.join;
+      renderHide = null;
+      commit({ add: [st], remove: [orig].concat(join && strokes.includes(join) ? [join] : []) }); // ראש חץ ליד קו: הקו הישן הופך לחץ
+
       shapeEdit = { st };
       render();
       return;
@@ -1445,6 +1454,7 @@
     const p = sh.p;
     switch (sh.k) {
       case 'line': return p.slice(0, 4);
+      case 'pl': return p.slice(); // קו שבור פתוח
       case 'arrow': {
         const dx = p[2] - p[0], dy = p[3] - p[1], d = Math.hypot(dx, dy) || 1, a = Math.atan2(dy, dx);
         const L = Math.min(d * 0.45, Math.max(14, size * 4.5)), w = 0.47;
@@ -1470,8 +1480,10 @@
       pts.push(poly[i], poly[i + 1], 0.5);
     }
     if (pts.length < 6) pts.push(pts[0] + 0.01, pts[1], 0.5);
-    const type = base.type === 'brush' ? 'fountain' : base.type; // מכחול נעשה דק מאוד בקצוות: בצורה נראה כמו חור
-    const st = makeStroke({ id: newId(), page: curPage, type, color: base.color, size: base.size, t: base.t || Date.now(), pts: Float32Array.from(pts) });
+    // צורה תמיד בעובי אחיד (כדורי), כמו קו של תוכנה, ולא בסגנון העט (נובע / מכחול / עיפרון). העובי = העובי של העט בלחץ רגיל
+    const hl = base.type === 'hl', type = hl ? 'hl' : 'felt';
+    const size = hl ? base.size : baseRadius({ type: base.type, size: base.size }, 0.5) / 0.45;
+    const st = makeStroke({ id: newId(), page: curPage, type, color: base.color, size, t: base.t || Date.now(), pts: Float32Array.from(pts) });
     st.shape = { k: sh.k, p: sh.p.slice() };
     return st;
   }
@@ -1623,7 +1635,7 @@
       const st = strokes[i];
       if (!st.shape) continue;
       if (hitStrokeSeg(st, x, y, x, y, R)) { best = st; break; } // על הקו
-      if (st.shape.k !== 'line' && st.shape.k !== 'arrow') { // בתוך צורה סגורה: הקטנה ביותר
+      if (st.shape.k !== 'line' && st.shape.k !== 'arrow' && st.shape.k !== 'pl') { // בתוך צורה סגורה: הקטנה ביותר
         const poly = shapePoly(st.shape, st.size);
         if (ptInPoly(x, y, poly)) { const b = polyBox(poly), a = (b[2] - b[0]) * (b[3] - b[1]); if (a < area) { area = a; best = st; } }
       }
@@ -1681,17 +1693,19 @@
   // ----- זיהוי צורה מכתב יד (רק אחרי החזקת העט, אחרת הקו נשאר בדיוק כמו שצויר) -----
   function holdCheck() {
     const L = live, j = (L.n - 1) * 3, x = L.pts[j], y = L.pts[j + 1];
-    if (L.hold && Math.hypot(x - L.hold.x, y - L.hold.y) < 4 / view.s) return; // העט כמעט לא זז
+    if (L.hold && Math.hypot(x - L.hold.x, y - L.hold.y) < 6 / view.s) return; // העט כמעט לא זז (רעד קטן של היד לא מאפס)
     L.hold = { x, y };
     clearTimeout(holdTimer);
     holdTimer = setTimeout(() => holdFire(L), HOLD_MS);
   }
   function holdFire(L) {
-    if (live !== L || L.shaped || L.n < 8) return;
-    const sh = recognizeShape(L.pts, L.n);
+    if (live !== L || L.shaped || L.n < 6) return;
+    let sh = null;
+    try { sh = arrowJoin(L.pts, L.n) || recognizeShape(L.pts, L.n); } catch (err) { console.error(err); }
     if (!sh) return;
     L.shaped = sh;
     if (L.fast) inkC.style.visibility = 'hidden';
+    if (sh.join) renderHide = new Set([sh.join.id]); // ראש חץ ליד קו קיים: הקו נעלם, החץ המלא מוצג במקומו
     render(); // הקו החופשי נעלם (עדיין לא נשמר), הצורה מוצגת מעליו
     drawShapePreview(shapeStroke(sh, L), '', 0, 0, false);
   }
@@ -1702,7 +1716,7 @@
     let acc = 0, prev = P[0];
     for (let i = 1; i < P.length; i++) {
       let cur = P[i], d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
-      while (acc + d >= step && d > 0) {
+      while (acc + d >= step && d > 0 && out.length < N) {
         const t = (step - acc) / d, q = [prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t];
         out.push(q); prev = q; d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]); acc = 0;
       }
@@ -1719,53 +1733,229 @@
     }
     if (md > eps) { rdp(P, eps, a, mi, keep); keep.push(mi); rdp(P, eps, mi, b, keep); }
   }
-  function recognizeShape(pts, n) {
+  // קו ישר שעובר הכי קרוב לנקודות (מרכז + כיוון)
+  function fitLine(Q) {
+    let mx = 0, my = 0;
+    for (const q of Q) { mx += q[0]; my += q[1]; }
+    mx /= Q.length; my /= Q.length;
+    let sxx = 0, sxy = 0, syy = 0;
+    for (const q of Q) { const dx = q[0] - mx, dy = q[1] - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+    const a = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    return { x: mx, y: my, dx: Math.cos(a), dy: Math.sin(a), sxx, sxy, syy };
+  }
+  function lineX(L1, L2) { // נקודת החיתוך של שני קווים (null אם כמעט מקבילים)
+    const den = L1.dx * L2.dy - L1.dy * L2.dx;
+    if (Math.abs(den) < 0.17) return null;
+    const t = ((L2.x - L1.x) * L2.dy - (L2.y - L1.y) * L2.dx) / den;
+    return [L1.x + L1.dx * t, L1.y + L1.dy * t];
+  }
+  // פינות: נקודות שבהן הכיוון משתנה בחדות (לפחות minTurn), השיא המקומי בלבד. מחזיר [{i, t}]
+  function findCorners(R, closed, minTurn) {
+    const N = R.length, k = Math.max(2, Math.round(N / 24)), T = new Array(N).fill(0);
+    for (let i = 0; i < N; i++) {
+      if (!closed && (i < k || i >= N - k)) continue;
+      const a = R[(i - k + N) % N], b = R[i], c = R[(i + k) % N];
+      let d = Math.abs(Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]));
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      T[i] = d;
+    }
+    const out = [];
+    for (let i = 0; i < N; i++) {
+      if (T[i] < minTurn) continue;
+      let peak = true;
+      for (let j = 1; j <= k && peak; j++) {
+        const l = closed ? T[(i - j + N) % N] : (T[i - j] || 0), r = closed ? T[(i + j) % N] : (T[i + j] || 0);
+        if (l > T[i] || r >= T[i]) peak = false;
+      }
+      if (peak) out.push({ i, t: T[i] });
+    }
+    return out;
+  }
+  // מצולע מתוך הפינות: כל צלע מיושרת לקו הכי קרוב לנקודות שלה, והקודקוד = חיתוך הצלעות (פינה מעוגלת ביד נעשית חדה)
+  function polyFrom(C, idx, s) {
+    const N = C.length, m = idx.length, lines = [];
+    for (let j = 0; j < m; j++) {
+      const a = idx[j], b = idx[(j + 1) % m], cnt = ((b - a + N) % N) || N, cut = Math.floor(cnt * 0.2), Q = [];
+      for (let q = cut; q <= cnt - cut; q++) Q.push(C[(a + q) % N]);
+      lines.push(fitLine(Q.length >= 2 ? Q : [C[a], C[b]]));
+    }
+    const V = [];
+    for (let j = 0; j < m; j++) {
+      const p = lineX(lines[(j - 1 + m) % m], lines[j]), c = C[idx[j]];
+      V.push(p && Math.hypot(p[0] - c[0], p[1] - c[1]) < s * 0.5 ? p : c.slice());
+    }
+    return V;
+  }
+  function polyDist(C, V) { // מרחק ממוצע של הקו שצויר מהמצולע
+    let sum = 0;
+    for (const q of C) {
+      let d = Infinity;
+      for (let j = 0; j < V.length; j++) { const a = V[j], b = V[(j + 1) % V.length]; d = Math.min(d, ptSegDist(q[0], q[1], a[0], a[1], b[0], b[1])); }
+      sum += d;
+    }
+    return sum / C.length;
+  }
+  // קו כמעט ישר? מחזיר [התחלה, סוף] או null
+  function straight(P, minLen, tol) {
+    const s = P[0], e = P[P.length - 1], gap = Math.hypot(e[0] - s[0], e[1] - s[1]);
+    if (gap < minLen) return null;
+    let md = 0;
+    for (const q of P) md = Math.max(md, ptSegDist(q[0], q[1], s[0], s[1], e[0], e[1]));
+    return md <= Math.max(4, gap * tol) ? [s, e] : null;
+  }
+  // חץ בקו אחד: גוף ארוך + ראש (שתי כנפיים ליד הקצה, אחת מכל צד, שחוזרות אחורה). גם כשהראש צויר קודם
+  function arrowOne(P, big) {
+    const keep = [0];
+    rdp(P, big * 0.05, 0, P.length - 1, keep);
+    keep.push(P.length - 1);
+    const V = keep.sort((a, b) => a - b).map((i) => P[i]);
+    if (V.length < 4) return null;
+    const seg = (i) => Math.hypot(V[i + 1][0] - V[i][0], V[i + 1][1] - V[i][1]);
+    let tail, tip, head;
+    if (seg(0) >= seg(V.length - 2)) { tail = V[0]; tip = V[1]; head = V.slice(2); } else { tail = V[V.length - 1]; tip = V[V.length - 2]; head = V.slice(0, -2); }
+    const L = Math.hypot(tip[0] - tail[0], tip[1] - tail[1]);
+    if (L < 40) return null;
+    const ux = (tip[0] - tail[0]) / L, uy = (tip[1] - tail[1]) / L;
+    let left = 0, right = 0;
+    for (const h of head) {
+      const dx = h[0] - tip[0], dy = h[1] - tip[1], d = Math.hypot(dx, dy);
+      if (d > L * 0.6) return null; // משהו רחוק מהקצה: לא ראש חץ
+      if (d < L * 0.06) continue;
+      if (dx * ux + dy * uy > d * 0.2) return null; // כנף צריכה לחזור אחורה (לא קדימה)
+      const side = dx * uy - dy * ux;
+      if (side > d * 0.2) left++; else if (side < -d * 0.2) right++;
+    }
+    if (!left || !right) return null;
+    const [x, y] = snapEnd(tail[0], tail[1], tip[0], tip[1]);
+    return { k: 'arrow', p: [tail[0], tail[1], x, y] };
+  }
+  // ראש חץ ("V") שצויר ליד הקצה של קו ישר קיים: הקו והראש הופכים לחץ אחד
+  function arrowJoin(pts, n) {
     const P = [];
     for (let i = 0; i < n; i++) P.push([pts[i * 3], pts[i * 3 + 1]]);
-    const { pts: R, len } = resample(P, 72);
-    const b = polyBox(R.flat()), w = b[2] - b[0], h = b[3] - b[1], big = Math.max(w, h);
-    if (big < 20) return null;
-    const s = P[0], e = P[n - 1], gap = Math.hypot(e[0] - s[0], e[1] - s[1]);
-    if (gap > Math.max(14, len * 0.14)) { // פתוח: רק קו ישר
-      let md = 0;
-      for (const q of R) md = Math.max(md, ptSegDist(q[0], q[1], s[0], s[1], e[0], e[1]));
-      if (gap < 40 || md > Math.max(4, gap * 0.06)) return null; // קצר מדי = כנראה אות (ו, 1), לא קו
-      const [x, y] = snapEnd(s[0], s[1], e[0], e[1]);
-      return { k: 'line', p: [s[0], s[1], x, y] };
-    }
-    if (Math.min(w, h) < 10) return null;
-    // עיגול / אליפסה: מרחק ממוצע מהאליפסה שבתוך המלבן החוסם
-    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = w / 2, ry = h / 2;
-    let err = 0;
-    for (const q of R) err += Math.abs(Math.hypot((q[0] - cx) / rx, (q[1] - cy) / ry) - 1);
-    err /= R.length;
-    if (err < 0.1) {
-      const [x, y] = snapBox(b[0], b[1], b[2], b[3]);
-      return { k: 'ellipse', p: [b[0], b[1], x, y] };
-    }
-    // מצולע: מתחילים מהנקודה הרחוקה מהמרכז (כנראה פינה) ומפשטים
-    const C = R.slice(0, -1);
-    let i0 = 0, fd = 0;
-    C.forEach((q, i) => { const d = Math.hypot(q[0] - cx, q[1] - cy); if (d > fd) { fd = d; i0 = i; } });
-    const L = C.slice(i0).concat(C.slice(0, i0)); L.push(L[0]);
+    const b = polyBox(P.flat()), big = Math.max(b[2] - b[0], b[3] - b[1]);
+    if (big < 8) return null;
     const keep = [0];
-    rdp(L, len * 0.045, 0, L.length - 1, keep);
-    let V = keep.map((i) => L[i]);
-    // מורידים פינות כמעט ישרות / צמודות
-    for (let changed = true; changed && V.length > 3;) {
-      changed = false;
-      for (let i = 0; i < V.length; i++) {
-        const a = V[(i + V.length - 1) % V.length], c = V[(i + 1) % V.length], v = V[i];
-        const ang = Math.abs(Math.atan2(a[1] - v[1], a[0] - v[0]) - Math.atan2(c[1] - v[1], c[0] - v[0]));
-        const inner = Math.min(ang, Math.PI * 2 - ang);
-        if (inner > 155 * Math.PI / 180 || Math.hypot(a[0] - v[0], a[1] - v[1]) < len * 0.06) { V.splice(i, 1); changed = true; break; }
+    rdp(P, Math.max(2, big * 0.12), 0, P.length - 1, keep);
+    keep.push(P.length - 1);
+    const V = keep.sort((a, c) => a - c).map((i) => P[i]);
+    if (V.length !== 3) return null;
+    const [w1, B, w2] = V, a1 = Math.hypot(w1[0] - B[0], w1[1] - B[1]), a2 = Math.hypot(w2[0] - B[0], w2[1] - B[1]);
+    if (Math.min(a1, a2) < Math.max(a1, a2) * 0.3) return null;
+    let ang = Math.abs(Math.atan2(w1[1] - B[1], w1[0] - B[0]) - Math.atan2(w2[1] - B[1], w2[0] - B[0]));
+    if (ang > Math.PI) ang = 2 * Math.PI - ang;
+    if (ang < 15 * Math.PI / 180 || ang > 135 * Math.PI / 180) return null;
+    const arm = Math.max(a1, a2), tol = Math.max(14, arm * 0.9);
+    const mx = (w1[0] + w2[0]) / 2 - B[0], my = (w1[1] + w2[1]) / 2 - B[1]; // הראש "פתוח" לכיוון הזה
+    let best = null, bd = tol;
+    for (let i = strokes.length - 1, seen = 0; i >= 0 && seen < 25; i--, seen++) {
+      const st = strokes[i];
+      if (st.type === 'hl') continue;
+      let ends = null;
+      if (st.shape && st.shape.k === 'line') ends = [[st.shape.p[0], st.shape.p[1]], [st.shape.p[2], st.shape.p[3]]];
+      else if (!st.shape && st.n >= 2) {
+        const Q = [];
+        for (let j = 0; j < st.n; j++) Q.push([st.pts[j * 3], st.pts[j * 3 + 1]]);
+        ends = straight(Q, Math.max(30, arm * 1.2), 0.07);
+      }
+      if (!ends) continue;
+      for (let e = 0; e < 2; e++) {
+        const E = ends[e], O = ends[1 - e], d = Math.hypot(E[0] - B[0], E[1] - B[1]);
+        if (d >= bd) continue;
+        if (mx * (O[0] - E[0]) + my * (O[1] - E[1]) <= 0) continue; // הראש צריך להיפתח לכיוון גוף הקו
+        bd = d; best = { st, O };
       }
     }
-    if (V.length === 3) { let p = V.flat(); for (let m = 0; m < 3; m++) { const q = snapTri(p, m); if (q !== p) { p = q; break; } } return { k: 'tri', p }; }
-    if (V.length === 4) {
+    if (!best) return null;
+    const [x, y] = snapEnd(best.O[0], best.O[1], B[0], B[1]);
+    return { k: 'arrow', p: [best.O[0], best.O[1], x, y], join: best.st };
+  }
+  // קו שבור פתוח (למשל חצי מסגרת: שתי צלעות סביב משהו): כל קטע מיושר לקו ישר, הפינות חדות
+  function polyOpen(P, big) {
+    const R = resample(P, 96).pts, N = R.length;
+    const cs = findCorners(R, false, 35 * Math.PI / 180).map((c) => c.i);
+    if (!cs.length || cs.length > 4) return null; // עד 5 קטעים: יותר = כנראה כתב (ש, מילה)
+    const idx = [0].concat(cs, [N - 1]), lines = [];
+    for (let j = 0; j < idx.length - 1; j++) {
+      const a = idx[j], b = idx[j + 1], cut = Math.floor((b - a) * 0.2);
+      if (b - a < 4) return null;
+      lines.push(fitLine(R.slice(a + cut, b - cut + 1)));
+    }
+    const proj = (q, L) => { const t = (q[0] - L.x) * L.dx + (q[1] - L.y) * L.dy; return [L.x + L.dx * t, L.y + L.dy * t]; };
+    const V = [proj(R[0], lines[0])];
+    for (let j = 1; j < lines.length; j++) {
+      const x = lineX(lines[j - 1], lines[j]), c = R[idx[j]];
+      V.push(x && Math.hypot(x[0] - c[0], x[1] - c[1]) < big * 0.3 ? x : c.slice());
+    }
+    V.push(proj(R[N - 1], lines[lines.length - 1]));
+    for (let j = 1; j < V.length; j++) if (Math.hypot(V[j][0] - V[j - 1][0], V[j][1] - V[j - 1][1]) < Math.max(12, big * 0.1)) return null;
+    // הקו שצויר צריך להיות קרוב מאוד לקו השבור (אחרת זה כתב, לא צורה)
+    let sum = 0, mx = 0;
+    for (const q of R) {
+      let d = Infinity;
+      for (let j = 1; j < V.length; j++) d = Math.min(d, ptSegDist(q[0], q[1], V[j - 1][0], V[j - 1][1], V[j][0], V[j][1]));
+      sum += d; mx = Math.max(mx, d);
+    }
+    if (sum / N > big * 0.035 || mx > big * 0.09) return null;
+    // יישור: אם כל הקטעים כמעט אופקיים/אנכיים, הם נעשים אופקיים/אנכיים בדיוק (האורכים נשמרים)
+    const ax = (j) => { const a = Math.abs(Math.atan2(V[j][1] - V[j - 1][1], V[j][0] - V[j - 1][0])) % (Math.PI / 2); return Math.min(a, Math.PI / 2 - a) < 10 * Math.PI / 180; };
+    if (settings.shape.snap && V.every((_, j) => !j || ax(j))) {
+      for (let j = 1; j < V.length; j++) {
+        const dx = V[j][0] - V[j - 1][0], dy = V[j][1] - V[j - 1][1], d = Math.hypot(dx, dy);
+        V[j] = Math.abs(dx) >= Math.abs(dy) ? [V[j - 1][0] + Math.sign(dx) * d, V[j - 1][1]] : [V[j - 1][0], V[j - 1][1] + Math.sign(dy) * d];
+      }
+    }
+    return { k: 'pl', p: V.flat() };
+  }
+  function recognizeShape(pts, n) {
+    let P = [];
+    for (let i = 0; i < n; i++) P.push([pts[i * 3], pts[i * 3 + 1]]);
+    const b0 = polyBox(P.flat()), big = Math.max(b0[2] - b0[0], b0[3] - b0[1]);
+    if (big < 20) return null;
+    let len = 0;
+    for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    const s0 = P[0], e0 = P[n - 1], gap = Math.hypot(e0[0] - s0[0], e0[1] - s0[1]);
+    if (gap > Math.max(16, len * 0.18)) { // פתוח: קו ישר או חץ
+      const ln = straight(P, 40, 0.07);
+      if (ln) { const [x, y] = snapEnd(ln[0][0], ln[0][1], ln[1][0], ln[1][1]); return { k: 'line', p: [ln[0][0], ln[0][1], x, y] }; }
+      return arrowOne(P, big) || polyOpen(P, big);
+    }
+    // סגור. אם הקו עבר את נקודת ההתחלה (סגירה עם "זנב"), חותכים את מה שאחרי נקודת הסגירה
+    let cut = n - 1, cd = Infinity;
+    for (let i = Math.floor(n * 0.7); i < n; i++) { const d = Math.hypot(P[i][0] - s0[0], P[i][1] - s0[1]); if (d < cd) { cd = d; cut = i; } }
+    if (cut > 2) P = P.slice(0, cut + 1);
+    const C = resample(P, 97).pts.slice(0, 96);
+    const b = polyBox(C.flat()), w = b[2] - b[0], h = b[3] - b[1];
+    if (Math.min(w, h) < 10) return null;
+    const sz = (w + h) / 4; // "רדיוס" ממוצע, לנרמול מרחקים
+    // עיגול / אליפסה: מרחק ממוצע מהאליפסה שבתוך המלבן החוסם
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = w / 2, ry = h / 2;
+    let ellErr = 0;
+    for (const q of C) ellErr += Math.abs(Math.hypot((q[0] - cx) / rx, (q[1] - cy) / ry) - 1);
+    ellErr /= C.length;
+    // מצולע: 3 או 4 הפינות החדות ביותר; משולש אם הוא מתאים כמעט כמו מרובע
+    const cs = findCorners(C, true, 50 * Math.PI / 180).sort((p, q) => q.t - p.t);
+    let poly = null;
+    if (cs.length >= 3) {
+      const cand = [];
+      const ms = [3, 4];
+      if (cs.length >= 5 && cs.length <= 8) ms.push(cs.length); // מצולע חופשי (5-8 פינות)
+      for (const m of ms) {
+        if (cs.length < m || (m === 4 && cs.length > 4 && cs[4].t > cs[3].t * 0.75)) continue; // יותר מ-4 פינות ברורות: לא מרובע
+        const idx = cs.slice(0, m).map((c) => c.i).sort((p, q) => p - q), V = polyFrom(C, idx, sz);
+        cand.push({ V, d: polyDist(C, V) * (1 + 0.25 * (m - 3)) }); // פחות פינות עדיף כשההתאמה דומה
+      }
+      cand.sort((p, q) => p.d - q.d);
+      if (cand[0]) poly = cand[0];
+    }
+    const ellD = ellErr * sz;
+    if (poly && poly.d < sz * 0.14 && (poly.d < ellD * 0.85 || ellErr > 0.12)) {
+      const V = poly.V;
+      if (V.length >= 5) return { k: 'pg', p: V.flat() };
+      if (V.length === 3) { let p = V.flat(); for (let m = 0; m < 3; m++) { const q = snapTri(p, m); if (q !== p) { p = q; break; } } return { k: 'tri', p }; }
       const axis = V.every((v, i) => {
         const u = V[(i + 1) % 4], a = Math.abs(Math.atan2(u[1] - v[1], u[0] - v[0])) % (Math.PI / 2);
-        return Math.min(a, Math.PI / 2 - a) < 12 * Math.PI / 180;
+        return Math.min(a, Math.PI / 2 - a) < 14 * Math.PI / 180;
       });
       if (axis) {
         const xs = V.map((v) => v[0]).sort((p, q) => p - q), ys = V.map((v) => v[1]).sort((p, q) => p - q);
@@ -1774,6 +1964,10 @@
         return { k: 'rect', p: [x0, y0, x, y] };
       }
       return { k: 'quad', p: V.flat() };
+    }
+    if (ellErr < 0.14) {
+      const [x, y] = snapBox(b[0], b[1], b[2], b[3]);
+      return { k: 'ellipse', p: [b[0], b[1], x, y] };
     }
     return null;
   }
@@ -3625,7 +3819,7 @@
     const id = fingerPid, F = fingerAt;
     fingerPid = null; fingerAt = null;
     clearTimeout(holdTimer);
-    if (live && live.pointerId === id) { live = null; if (ictx) inkC.style.visibility = 'hidden'; overlayDirty = true; clearOverlay(); render(); }
+    if (live && live.pointerId === id) { if (live.shaped && live.shaped.join) renderHide = null; live = null; if (ictx) inkC.style.visibility = 'hidden'; overlayDirty = true; clearOverlay(); render(); }
     else if (lassoLive && lassoLive.pointerId === id) { lassoLive = null; overlayDirty = true; clearOverlay(); }
     else if (laserLive && laserLive.pointerId === id) laserUp();
     else onPenUp({ pointerId: id, pointerType: 'touch' }); // מחק/צורה/הזזה: נגמר כרגיל
