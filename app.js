@@ -1496,12 +1496,26 @@
   function snapEnd(x0, y0, x, y) {
     if (!settings.shape.snap) return [x, y];
     const d = Math.hypot(x - x0, y - y0), a = Math.atan2(y - y0, x - x0), st = Math.PI / 4, k = Math.round(a / st) * st;
-    return Math.abs(a - k) < 7 * Math.PI / 180 ? [x0 + d * Math.cos(k), y0 + d * Math.sin(k)] : [x, y];
+    return Math.abs(a - k) < 12 * Math.PI / 180 ? [x0 + d * Math.cos(k), y0 + d * Math.sin(k)] : [x, y];
+  }
+  // יישור מצולע: הצלע הכי קרובה לאופקי/אנכי נעשית אופקית/אנכית בדיוק — סיבוב קטן של כל הצורה (זוויות ואורכים נשמרים)
+  function levelPoly(V) {
+    if (!settings.shape.snap) return V;
+    let best = Infinity;
+    for (let j = 0; j < V.length; j++) {
+      const u = V[(j + 1) % V.length], a = Math.atan2(u[1] - V[j][1], u[0] - V[j][0]);
+      const r = a - Math.round(a / (Math.PI / 2)) * (Math.PI / 2);
+      if (Math.abs(r) < Math.abs(best)) best = r;
+    }
+    if (Math.abs(best) > 15 * Math.PI / 180 || Math.abs(best) < 1e-4) return V;
+    const cx = V.reduce((t, v) => t + v[0], 0) / V.length, cy = V.reduce((t, v) => t + v[1], 0) / V.length;
+    const c = Math.cos(-best), sn = Math.sin(-best);
+    return V.map(([x, y]) => [cx + (x - cx) * c - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * c]);
   }
   function snapBox(x0, y0, x, y) { // מלבן/עיגול כמעט ריבועי → ריבוע/עיגול מדויק
     if (!settings.shape.snap) return [x, y];
     const w = Math.abs(x - x0), h = Math.abs(y - y0), m = Math.max(w, h);
-    return Math.abs(w - h) < m * 0.08 ? [x0 + Math.sign(x - x0 || 1) * m, y0 + Math.sign(y - y0 || 1) * m] : [x, y];
+    return Math.abs(w - h) < m * 0.12 ? [x0 + Math.sign(x - x0 || 1) * m, y0 + Math.sign(y - y0 || 1) * m] : [x, y];
   }
   function buildShape(k, x0, y0, x, y) {
     if (k === 'line' || k === 'arrow') { [x, y] = snapEnd(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
@@ -1532,7 +1546,7 @@
       const o = 3 - j - m, J = P[j], O = P[o], M = P[m];
       const a1 = Math.atan2(O[1] - J[1], O[0] - J[0]), a2 = Math.atan2(M[1] - J[1], M[0] - J[0]);
       let d = Math.abs(a1 - a2); d = Math.min(d, Math.PI * 2 - d);
-      if (Math.abs(d - Math.PI / 2) < 8 * Math.PI / 180) {
+      if (Math.abs(d - Math.PI / 2) < 12 * Math.PI / 180) {
         const ol = Math.hypot(O[0] - J[0], O[1] - J[1]) || 1, nx = -(O[1] - J[1]) / ol, ny = (O[0] - J[0]) / ol;
         const t = (M[0] - J[0]) * nx + (M[1] - J[1]) * ny;
         const q = p.slice(); q[m * 2] = J[0] + nx * t; q[m * 2 + 1] = J[1] + ny * t;
@@ -1924,7 +1938,7 @@
     }
     if (sum / N > big * 0.035 || mx > big * 0.09) return null;
     // יישור: אם כל הקטעים כמעט אופקיים/אנכיים, הם נעשים אופקיים/אנכיים בדיוק (האורכים נשמרים)
-    const ax = (j) => { const a = Math.abs(Math.atan2(V[j][1] - V[j - 1][1], V[j][0] - V[j - 1][0])) % (Math.PI / 2); return Math.min(a, Math.PI / 2 - a) < 10 * Math.PI / 180; };
+    const ax = (j) => { const a = Math.abs(Math.atan2(V[j][1] - V[j - 1][1], V[j][0] - V[j - 1][0])) % (Math.PI / 2); return Math.min(a, Math.PI / 2 - a) < 15 * Math.PI / 180; };
     if (settings.shape.snap && V.every((_, j) => !j || ax(j))) {
       for (let j = 1; j < V.length; j++) {
         const dx = V[j][0] - V[j - 1][0], dy = V[j][1] - V[j - 1][1], d = Math.hypot(dx, dy);
@@ -2005,11 +2019,15 @@
     if (rectD < ellD * 0.8 && rectD < sz * 0.12 && !(poly && poly.d < rectD * 0.5)) { const [x, y] = snapBox(b[0], b[1], b[2], b[3]); return { k: 'rect', p: [b[0], b[1], x, y] }; }
     if (poly && poly.d < sz * 0.14 && (poly.d < ellD * 0.85 || ellErr > 0.12)) {
       const V = poly.V;
-      if (V.length >= 5) return { k: 'pg', p: V.flat() };
-      if (V.length === 3) { let p = V.flat(); for (let m = 0; m < 3; m++) { const q = snapTri(p, m); if (q !== p) { p = q; break; } } return { k: 'tri', p }; }
+      if (V.length >= 5) return { k: 'pg', p: levelPoly(V).flat() };
+      if (V.length === 3) {
+        let p = V.flat();
+        for (let m = 0; m < 3; m++) { const q = snapTri(p, m); if (q !== p) { p = q; break; } }
+        return { k: 'tri', p: levelPoly([[p[0], p[1]], [p[2], p[3]], [p[4], p[5]]]).flat() };
+      }
       const axis = V.every((v, i) => {
         const u = V[(i + 1) % 4], a = Math.abs(Math.atan2(u[1] - v[1], u[0] - v[0])) % (Math.PI / 2);
-        return Math.min(a, Math.PI / 2 - a) < 14 * Math.PI / 180;
+        return Math.min(a, Math.PI / 2 - a) < 20 * Math.PI / 180;
       });
       if (axis) {
         const xs = V.map((v) => v[0]).sort((p, q) => p - q), ys = V.map((v) => v[1]).sort((p, q) => p - q);
@@ -2017,7 +2035,7 @@
         const [x, y] = snapBox(x0, y0, x1, y1);
         return { k: 'rect', p: [x0, y0, x, y] };
       }
-      return { k: 'quad', p: V.flat() };
+      return { k: 'quad', p: levelPoly(V).flat() };
     }
     if (ellErr < 0.14) {
       const [x, y] = snapBox(b[0], b[1], b[2], b[3]);
