@@ -1776,8 +1776,8 @@
     return [L1.x + L1.dx * t, L1.y + L1.dy * t];
   }
   // פינות: נקודות שבהן הכיוון משתנה בחדות (לפחות minTurn), השיא המקומי בלבד. מחזיר [{i, t}]
-  function findCorners(R, closed, minTurn) {
-    const N = R.length, k = Math.max(2, Math.round(N / 24)), T = new Array(N).fill(0);
+  function findCorners(R, closed, minTurn, kk) { // kk: רוחב החלון (גדול = גם פינה מעוגלת נספרת)
+    const N = R.length, k = kk || Math.max(2, Math.round(N / 24)), T = new Array(N).fill(0);
     for (let i = 0; i < N; i++) {
       if (!closed && (i < k || i >= N - k)) continue;
       const a = R[(i - k + N) % N], b = R[i], c = R[(i + k) % N];
@@ -1840,7 +1840,7 @@
     let tail, tip, head;
     if (seg(0) >= seg(V.length - 2)) { tail = V[0]; tip = V[1]; head = V.slice(2); } else { tail = V[V.length - 1]; tip = V[V.length - 2]; head = V.slice(0, -2); }
     const L = Math.hypot(tip[0] - tail[0], tip[1] - tail[1]);
-    if (L < 14) return null; // גם חץ קטן (חצי משבצת ומעלה)
+    if (L < 9) return null; // גם חץ קטן (שליש משבצת ומעלה)
     const ux = (tip[0] - tail[0]) / L, uy = (tip[1] - tail[1]) / L;
     let left = 0, right = 0;
     for (const h of head) {
@@ -1882,7 +1882,7 @@
       else if (!st.shape && st.n >= 2) {
         const Q = [];
         for (let j = 0; j < st.n; j++) Q.push([st.pts[j * 3], st.pts[j * 3 + 1]]);
-        ends = straight(Q, Math.max(12, arm * 1.2), 0.07, 2); // גם קו קצר
+        ends = straight(Q, Math.max(8, arm * 1.2), 0.07, 2); // גם קו קצר
       }
       if (!ends) continue;
       for (let e = 0; e < 2; e++) {
@@ -1937,14 +1937,24 @@
     let P = [];
     for (let i = 0; i < n; i++) P.push([pts[i * 3], pts[i * 3 + 1]]);
     const b0 = polyBox(P.flat()), big = Math.max(b0[2] - b0[0], b0[3] - b0[1]);
-    if (big < 12) return null; // גם צורות קטנות (מסגרת סביב מספר / תשובה)
+    if (big < 8) return null; // גם צורות קטנות (מסגרת סביב מספר / תשובה)
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
     const s0 = P[0], e0 = P[n - 1], gap = Math.hypot(e0[0] - s0[0], e0[1] - s0[1]);
     const ar1 = arrowOne(P, big); // חץ קודם: בחץ קטן קצה הכנף קרוב להתחלה, והוא נראה "סגור"
     if (ar1) return ar1;
-    if (gap > Math.max(Math.min(16, len * 0.5), len * 0.18)) { // פתוח: קו ישר, חץ או קו שבור (קו קצר: הקצוות רחוקים ביחס לאורך)
-      const ln = straight(P, 12, 0.07, 2); // גם קו קצר (חצי משבצת), אבל ישר באמת (עקומה קטנה לא נעשית קו)
+    // כמעט סגור: הקצה האחרון (או הראשון) הולך לכיוון ההתחלה (הסוף) אבל לא הגיע. סוגרים בקו ישר.
+    // (סוגר "⊐" או חצי מסגרת לא: הצלע האחרונה שלהם לא מכוונת להתחלה)
+    const towards = (i0, i1, tx, ty) => {
+      const dx = P[i1][0] - P[i0][0], dy = P[i1][1] - P[i0][1], ex = tx - P[i1][0], ey = ty - P[i1][1];
+      const l1 = Math.hypot(dx, dy), l2 = Math.hypot(ex, ey);
+      return l1 > 2 && l2 > 0 && (dx * ex + dy * ey) / (l1 * l2) > Math.cos(30 * Math.PI / 180);
+    };
+    const tail = (from, dir, f) => { let i = from, d = 0; while (d < len * f && i + dir >= 0 && i + dir < n) { d += Math.hypot(P[i + dir][0] - P[i][0], P[i + dir][1] - P[i][1]); i += dir; } return i; };
+    const nearClosed = gap <= len * 0.3 && !straight(P, 8, 0.07, 2) && [0.025, 0.045, 0.07].some((f) => // כמה אורכים: גם "זנב" קצר
+      towards(tail(n - 1, -1, f), n - 1, s0[0], s0[1]) || towards(tail(0, 1, f), 0, e0[0], e0[1]));
+    if (!nearClosed && gap > Math.max(Math.min(16, len * 0.5), len * 0.18)) { // פתוח: קו ישר, חץ או קו שבור (קו קצר: הקצוות רחוקים ביחס לאורך)
+      const ln = straight(P, 8, 0.07, 2); // גם קו קצר (שליש משבצת), אבל ישר באמת (עקומה קטנה לא נעשית קו)
       if (ln) { const [x, y] = snapEnd(ln[0][0], ln[0][1], ln[1][0], ln[1][1]); return { k: 'line', p: [ln[0][0], ln[0][1], x, y] }; }
       return polyOpen(P, big);
     }
@@ -1952,6 +1962,7 @@
     let cut = n - 1, cd = Infinity;
     for (let i = Math.floor(n * 0.7); i < n; i++) { const d = Math.hypot(P[i][0] - s0[0], P[i][1] - s0[1]); if (d < cd) { cd = d; cut = i; } }
     if (cut > 2) P = P.slice(0, cut + 1);
+    if (Math.hypot(P[P.length - 1][0] - s0[0], P[P.length - 1][1] - s0[1]) > 2) P.push(s0.slice()); // סגירת רווח בקו ישר
     const C0 = resample(P, 97).pts.slice(0, 96);
     // החלקה קלה: רעד של היד (יחסית גדול בצורה קטנה) לא נספר כפינה
     const smooth = (r) => C0.map((_, i) => { let x = 0, y = 0; for (let d = -r; d <= r; d++) { const q = C0[(i + d + 96) % 96]; x += q[0]; y += q[1]; } return [x / (2 * r + 1), y / (2 * r + 1)]; });
@@ -1970,9 +1981,15 @@
     rectD /= C.length;
     // מצולע: 3 או 4 הפינות החדות ביותר; משולש אם הוא מתאים כמעט כמו מרובע
     const cs = findCorners(CP, true, 50 * Math.PI / 180).sort((p, q) => q.t - p.t);
+    const csW = findCorners(C, true, 40 * Math.PI / 180, 8).sort((p, q) => q.t - p.t); // פינות מעוגלות
     let poly = null;
+    const cand = [];
+    if (csW.length >= 3 && csW.length <= 4) for (const m of [3, 4]) {
+      if (csW.length < m) continue;
+      const idx = csW.slice(0, m).map((c) => c.i).sort((p, q) => p - q), V = polyFrom(C, idx, sz);
+      cand.push({ V, d: polyDist(C, V) * (1 + 0.25 * (m - 3)) });
+    }
     if (cs.length >= 3) {
-      const cand = [];
       const ms = [3, 4];
       if (cs.length >= 5 && cs.length <= 8 && big >= 40) ms.push(cs.length); // מצולע חופשי (5-8 פינות; בצורה קטנה רעד נראה כמו פינות)
       for (const m of ms) {
@@ -1980,11 +1997,12 @@
         const idx = cs.slice(0, m).map((c) => c.i).sort((p, q) => p - q), V = polyFrom(CP, idx, sz);
         cand.push({ V, d: polyDist(CP, V) * (1 + 0.25 * (m - 3)) }); // פחות פינות עדיף כשההתאמה דומה
       }
-      cand.sort((p, q) => p.d - q.d);
-      if (cand[0]) poly = cand[0];
     }
+    cand.sort((p, q) => p.d - q.d);
+    if (cand[0]) poly = cand[0];
     const ellD = ellErr * sz;
-    if (rectD < ellD * 0.8 && rectD < sz * 0.12) { const [x, y] = snapBox(b[0], b[1], b[2], b[3]); return { k: 'rect', p: [b[0], b[1], x, y] }; }
+    // מקבילית / טרפז: המצולע מתאים הרבה יותר מהמלבן החוסם, אז לא מלבן
+    if (rectD < ellD * 0.8 && rectD < sz * 0.12 && !(poly && poly.d < rectD * 0.5)) { const [x, y] = snapBox(b[0], b[1], b[2], b[3]); return { k: 'rect', p: [b[0], b[1], x, y] }; }
     if (poly && poly.d < sz * 0.14 && (poly.d < ellD * 0.85 || ellErr > 0.12)) {
       const V = poly.V;
       if (V.length >= 5) return { k: 'pg', p: V.flat() };
