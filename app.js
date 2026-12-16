@@ -337,7 +337,41 @@
     sp(pts, n, 0, B);
     addDot(path, B[0], B[1], radiusAt(st, B[2], 0));
   }
+  function addPoly(path, V) { // מצולע באותו כיוון סיבוב כמו הקפסולות (איחוד בלי חורים)
+    let area = 0;
+    for (let i = 0; i < V.length; i++) { const a = V[i], b = V[(i + 1) % V.length]; area += a[0] * b[1] - b[0] * a[1]; }
+    const W = area >= 0 ? V : V.slice().reverse();
+    path.moveTo(W[0][0], W[0][1]);
+    for (let i = 1; i < W.length; i++) path.lineTo(W[i][0], W[i][1]);
+    path.closePath();
+  }
+  // צורה (קו / חץ / מלבן / משולש…): קטעים ישרים בלי החלקה, ופינות חדות (בלי זה ההחלקה של כתב היד מעגלת את הפינות)
+  function buildShapePath(st) {
+    const p = new Path2D(), P = st.pts, n = st.n, r = radiusAt(st, P[2], 0);
+    addDot(p, P[0], P[1], r);
+    for (let i = 0; i < n - 1; i++) addCapsule(p, P[i * 3], P[i * 3 + 1], r, P[i * 3 + 3], P[i * 3 + 4], r);
+    const closed = n > 3 && Math.hypot(P[0] - P[(n - 1) * 3], P[1] - P[(n - 1) * 3 + 1]) < 0.01;
+    for (let i = closed ? 0 : 1; i < n - 1; i++) {
+      const h = i ? i - 1 : n - 2, x = P[i * 3], y = P[i * 3 + 1];
+      let ax = x - P[h * 3], ay = y - P[h * 3 + 1], bx = P[i * 3 + 3] - x, by = P[i * 3 + 4] - y;
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      if (la < 1e-6 || lb < 1e-6) continue;
+      ax /= la; ay /= la; bx /= lb; by /= lb;
+      const cr = ax * by - ay * bx, dot = ax * bx + ay * by;
+      if (Math.abs(cr) < 0.17 && dot > 0) continue; // כמעט ישר: לא פינה
+      const cosHalf = Math.sqrt(Math.max(0, (1 + dot) / 2)); // חצי הפנייה
+      if (cosHalf < 1 / 3) continue; // פינה חדה מאוד (ראש חץ): חוד ארוך מדי, נשאר עגול
+      const sg = cr > 0 ? 1 : -1; // הצד החיצוני של הפנייה
+      const n1 = [ay * sg, -ax * sg], n2 = [by * sg, -bx * sg];
+      let mx = n1[0] + n2[0], my = n1[1] + n2[1];
+      const ml = Math.hypot(mx, my) || 1, L = r / cosHalf;
+      mx = mx / ml * L; my = my / ml * L;
+      addPoly(p, [[x, y], [x + n1[0] * r, y + n1[1] * r], [x + mx, y + my], [x + n2[0] * r, y + n2[1] * r]]);
+    }
+    return p;
+  }
   function buildPath(st) {
+    if (st.shape && st.shape.k !== 'ellipse') return buildShapePath(st);
     const p = new Path2D();
     startDot(p, st.pts, st.n, st);
     for (let i = 0; i < st.n - 1; i++) emitSegment(p, st.pts, st.n, i, st);
