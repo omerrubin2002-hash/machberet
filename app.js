@@ -1615,7 +1615,7 @@
     const E = shapeEdit;
     if (!E) return;
     if (!strokes.includes(E.st)) { shapeEdit = null; overlayDirty = true; clearOverlay(); return; } // בוטל / נמחק / עמוד אחר
-    if (E.drag && E.drag.st2) { const h = shapeHandles(E.drag.st2.shape)[E.drag.i]; drawShapePreview(E.drag.st2, shapeLabel(E.drag.st2.shape), h[0], h[1], true); return; }
+    if (E.drag && E.drag.st2) { const h = shapeHandles(E.drag.st2.shape)[E.drag.i || 0]; drawShapePreview(E.drag.st2, shapeLabel(E.drag.st2.shape), h[0], h[1], true); return; }
     overlayDirty = true; clearOverlay();
     drawHandleDots(E.st.shape);
     overlayDirty = true;
@@ -1654,7 +1654,7 @@
     }
     return best;
   }
-  const shapeHint = () => toast('גוררים את הנקודות לשינוי הצורה והגודל');
+  const shapeHint = () => toast('נקודה = שינוי צורה וגודל · גרירת הקו = הזזה');
   function ptInPoly(x, y, P) {
     let inside = false;
     for (let i = 0, j = P.length - 2; i < P.length; j = i, i += 2) {
@@ -1665,8 +1665,10 @@
   const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t });
   function moveShapeHandle(x, y) {
     const E = shapeEdit, D = E.drag;
+    if (D.move && !D.st2 && Math.hypot(x - D.x0, y - D.y0) * view.s < 4) return; // הזזה: רק אחרי תזוזה אמיתית
     if (!D.st2) { renderHide = new Set([E.st.id]); render(); }
-    D.st2 = shapeStroke(moveHandle(E.st.shape, D.i, x, y), baseOf(E.st));
+    D.st2 = D.move ? transformStroke(E.st, { k: 1, tx: x - D.x0, ty: y - D.y0 }) // גרירת הקו עצמו = הזזת כל הצורה
+      : shapeStroke(moveHandle(E.st.shape, D.i, x, y), baseOf(E.st));
     drawShapeHandles();
   }
   function endShapeHandle() {
@@ -3660,6 +3662,8 @@
     if (n === 1 && shapeEdit && !shapeEdit.drag && !viewOnly) { // אצבע על ידית של צורה: גרירה משנה אותה
       const hi = shapeHandleHit(wx(e.clientX), wy(e.clientY));
       if (hi >= 0) { stopInertia(); tap = null; shapeEdit.drag = { pointerId: e.pointerId, i: hi, st2: null, touch: true }; return; }
+      const wx0 = wx(e.clientX), wy0 = wy(e.clientY);
+      if (shapeAt(wx0, wy0, true) === shapeEdit.st) { stopInertia(); tap = null; shapeEdit.drag = { pointerId: e.pointerId, move: true, x0: wx0, y0: wy0, st2: null, touch: true }; return; }
     }
     if (n === 1 && sel) { // אצבע על הבחירה: מזיזה / משנה גודל, ולחיצה ארוכה = העתקה
       const x = wx(e.clientX), y = wy(e.clientY), hit = selHit(x, y, true);
@@ -3917,6 +3921,8 @@
     if (shapeEdit) { // ידית של הצורה האחרונה: גרירה משנה אותה; נגיעה במקום אחר = הידיות נעלמות
       const hi = erase ? -1 : shapeHandleHit(x, y);
       if (hi >= 0) { shapeEdit.drag = { pointerId: e.pointerId, i: hi, st2: null }; return; }
+      // על הקו של הצורה (לא בתוכה, כדי שכתיבה בתוך מסגרת לא תזיז אותה): גרירה = הזזה
+      if (!erase && shapeAt(x, y, true) === shapeEdit.st) { shapeEdit.drag = { pointerId: e.pointerId, move: true, x0: x, y0: y, st2: null }; return; }
       dropShapeEdit();
     }
     if (settings.tool === 'laser' && !erase) { clearSelection(); laserLive = { pointerId: e.pointerId }; laserStart(x, y); return; }
