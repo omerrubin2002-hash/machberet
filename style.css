@@ -232,6 +232,8 @@ svg.flip { transform: scaleX(-1); }
 .swatch { touch-action: none; }
 .swatch.lifted span { transform: scale(1.3); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35); }
 #lassoMenu { width: 260px; }
+#laserMenu { width: 260px; }
+#laserClear { margin-top: 10px; width: 100%; }
 #colorEdit { width: 240px; }
 .pop .wide {
   width: 100%; height: 40px; font: inherit; font-size: 15px;
