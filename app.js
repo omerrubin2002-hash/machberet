@@ -1822,12 +1822,12 @@
     return sum / C.length;
   }
   // קו כמעט ישר? מחזיר [התחלה, סוף] או null
-  function straight(P, minLen, tol) {
+  function straight(P, minLen, tol, minTol) {
     const s = P[0], e = P[P.length - 1], gap = Math.hypot(e[0] - s[0], e[1] - s[1]);
     if (gap < minLen) return null;
     let md = 0;
     for (const q of P) md = Math.max(md, ptSegDist(q[0], q[1], s[0], s[1], e[0], e[1]));
-    return md <= Math.max(4, gap * tol) ? [s, e] : null;
+    return md <= Math.max(minTol === undefined ? 4 : minTol, gap * tol) ? [s, e] : null;
   }
   // חץ בקו אחד: גוף ארוך + ראש (שתי כנפיים ליד הקצה, אחת מכל צד, שחוזרות אחורה). גם כשהראש צויר קודם
   function arrowOne(P, big) {
@@ -1941,8 +1941,8 @@
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
     const s0 = P[0], e0 = P[n - 1], gap = Math.hypot(e0[0] - s0[0], e0[1] - s0[1]);
-    if (gap > Math.max(16, len * 0.18)) { // פתוח: קו ישר או חץ
-      const ln = straight(P, 40, 0.07);
+    if (gap > Math.max(Math.min(16, len * 0.5), len * 0.18)) { // פתוח: קו ישר, חץ או קו שבור (קו קצר: הקצוות רחוקים ביחס לאורך)
+      const ln = straight(P, 12, 0.07, 2); // גם קו קצר (חצי משבצת), אבל ישר באמת (עקומה קטנה לא נעשית קו)
       if (ln) { const [x, y] = snapEnd(ln[0][0], ln[0][1], ln[1][0], ln[1][1]); return { k: 'line', p: [ln[0][0], ln[0][1], x, y] }; }
       return arrowOne(P, big) || polyOpen(P, big);
     }
