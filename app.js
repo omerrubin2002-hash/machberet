@@ -101,6 +101,7 @@
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
+      laserKeep: s.laserKeep === true, // מצביע לייזר: הסימון נשאר עד החלפת כלי (כבוי = נעלם לבד)
       // ציור באצבע: auto = רק במכשיר שהעט עוד לא נגע בו אף פעם (penSeen), on = תמיד, off = אף פעם
       finger: ['auto', 'on', 'off'].includes(s.finger) ? s.finger : 'auto',
       penSeen: !!s.penSeen,
@@ -928,6 +929,7 @@
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     view.oy += o.rel * view.s;
+    for (const L of laserPts) for (let i = 1; i < L.length; i += 2) L[i] -= o.rel; // סימוני המצביע נשארים באותו מקום במסך
     invalidateCache();
     // בינתיים התמונה המוכנה של העמוד החדש משמשת לתנועה; תמונה חדה נבנית ברגע שקט
     if (info.cache) { cache = info.cache; cacheScale = info.cache.width / PAGE_W; cacheValid = true; cacheLow = true; scheduleCache(); }
@@ -978,6 +980,7 @@
     lastRenderMs = lastRenderAt - t0;
     if (sel) drawSelOverlay();
     else if (shapeEdit) drawShapeHandles();
+    laserRedraw();
   }
 
   // תמונה של הדף כולו, להזזה וזום חלקים (מציירים ממנה בזמן תנועה, ובסוף ציור חד)
@@ -1024,6 +1027,7 @@
     fromCache = true;
     if (sel) drawSelOverlay();
     else if (shapeEdit) drawShapeHandles();
+    laserRedraw();
   }
 
   function requestRender() {
@@ -1974,7 +1978,7 @@
 
   // ----- מצביע לייזר: כל הקווים נשארים כל עוד ממשיכים לצייר, ונעלמים יחד ~2 שנ' אחרי ההרמה האחרונה.
   // לא נשמר ולא נכנס לביטול. laserPts = רשימת קווים (כל נגיעה = קו נפרד, בלי חיבור ביניהם) -----
-  const LASER_HOLD = 1800, LASER_FADE = 700;
+  const LASER_HOLD = 1300, LASER_FADE = 700; // נעלם 1.3 שנ' אחרי ההרמה האחרונה (+ דהייה); במצב "נשאר": עד החלפת כלי
   let laserEnd = 0;
   function laserStart(x, y) {
     laserPts.push([]);
@@ -1989,7 +1993,8 @@
   function laserFrame() {
     laserRaf = 0;
     const now = performance.now();
-    const f = laserLive ? 1 : Math.max(0, Math.min(1, 1 - (now - laserEnd - LASER_HOLD) / LASER_FADE));
+    const keep = settings.laserKeep && !laserLive;
+    const f = laserLive || keep ? 1 : Math.max(0, Math.min(1, 1 - (now - laserEnd - LASER_HOLD) / LASER_FADE));
     overlayDirty = true; clearOverlay();
     if (f <= 0) { laserPts = []; return; }
     setWorld(octx, rendered);
@@ -2016,7 +2021,14 @@
       octx.fillStyle = '#ff2a2a'; octx.beginPath(); octx.arc(last.x, last.y, 5 / s, 0, Math.PI * 2); octx.fill();
     }
     overlayDirty = true;
-    laserRaf = requestAnimationFrame(laserFrame);
+    if (!keep) laserRaf = requestAnimationFrame(laserFrame); // נשאר: ציור אחד, בלי לולאה (מצויר שוב רק כשהתצוגה זזה)
+  }
+  function laserRedraw() { if (laserPts.length && !laserRaf) laserRaf = requestAnimationFrame(laserFrame); }
+  function laserClear() {
+    if (laserRaf) { cancelAnimationFrame(laserRaf); laserRaf = 0; }
+    if (!laserPts.length) return;
+    laserPts = []; laserLive = null;
+    overlayDirty = true; clearOverlay();
   }
 
   // ===================== מחק =====================
@@ -3280,7 +3292,7 @@
     else showCtx(cx, cy, L.map((l, i) => [l.t, () => edit(i)]));
   }
   async function pickAlt(im, i, t) {
-    if (busy()) return;
+    if (busy() || !images.includes(im)) return; // הטקסט כבר לא בעמוד (בוטל / נמחק בינתיים)
     try {
       const k = im.ink, b = k.box;
       const strokes = k.strokes.map((r) => makeStroke({ id: newId(), page: curPage, type: r.type, color: r.color, size: r.size, t: r.t, pts: r.pts }));
@@ -3997,7 +4009,7 @@
 
   // ===================== סרגל =====================
   const colorsEl = $('#colors'), palette = $('#palette'), menu = $('#menu');
-  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu'), text: $('#textMenu') };
+  const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu'), text: $('#textMenu'), laser: $('#laserMenu') };
   // הגדלים בתוך התפריט של כל כלי (הקשה על כלי שכבר נבחר), לא בסרגל: כך הסרגל נכנס במסך (7.28, בקשת המשתמש)
   const sizeEls = { pen: $('#penSizes'), hl: $('#hlSizes'), text: $('#textSizes'), shape: $('#shapeSizes') };
   const pickSize = (kind) => (i) => { ink(kind).sizeIdx = i; saveSettings(); updateUI(); tryRender(); };
@@ -4015,6 +4027,7 @@
 
   function setTool(t) {
     if (t !== 'lasso') clearSelection();
+    if (t !== 'laser') laserClear(); // מעבר לכלי אחר: סימוני המצביע נעלמים
     const prev = inkTool();
     settings.tool = t;
     if (t === 'pen' || t === 'hl') settings.lastInk = t;
@@ -4232,6 +4245,7 @@
     const k = inkTool(), it = ink(k);
     document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === settings.tool));
     pops.lasso.querySelectorAll('[data-lmode]').forEach((b) => b.classList.toggle('active', b.dataset.lmode === settings.lassoMode));
+    pops.laser.querySelectorAll('[data-laser]').forEach((b) => b.classList.toggle('active', (b.dataset.laser === 'keep') === settings.laserKeep));
     [...colorsEl.children].forEach((b) => b.classList.toggle('active', b.dataset.color === it.color));
     $('#selGroup').hidden = !sel;
     // בזמן בחירה: גדלים וצבעים מוסתרים, כדי שכפתורי הבחירה ייכנסו בסרגל גם במסך צר
@@ -4435,6 +4449,13 @@
   pops.hl.querySelectorAll('[data-hmode]').forEach((b) => b.addEventListener('click', () => {
     settings.hl.mode = b.dataset.hmode; saveSettings(); updateUI();
   }));
+
+  // תפריט המצביע: נעלם לבד / נשאר עד החלפת כלי, וניקוי
+  pops.laser.querySelectorAll('[data-laser]').forEach((b) => b.addEventListener('click', () => {
+    settings.laserKeep = b.dataset.laser === 'keep'; saveSettings(); updateUI();
+    if (!settings.laserKeep && laserPts.length) { laserEnd = performance.now(); laserRedraw(); } // מה שכבר מסומן נעלם לבד
+  }));
+  $('#laserClear').addEventListener('click', () => { laserClear(); pops.laser.hidden = true; });
 
   // תפריט הלאסו: חיתוך בגבול / קו שלם
   pops.lasso.querySelectorAll('[data-lmode]').forEach((b) => b.addEventListener('click', () => {
@@ -4659,6 +4680,7 @@
     const pg = nb.pages.find((p) => p.id === pageId) || nb.pages.find((p) => p.id === nb.last) || nb.pages[0];
     flushLive();
     clearSelection();
+    laserClear(); // סימוני המצביע שייכים לעמוד הקודם
     saveCurThumb();
     recOnOpen(nbId);
     const tok = ++loadToken;
@@ -6942,6 +6964,7 @@
   }
   document.addEventListener('paste', (e) => {
     if (!library.hidden || !dlg.hidden || !e.clipboardData) return;
+    if (e.target && e.target.closest && e.target.closest('input, textarea')) return; // הדבקה בתוך שדה טקסט (חלון הקלדה): לא לדף
     const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/'));
     if (f) { e.preventDefault(); imgAt = null; insertImage(f); }
   });
@@ -8399,7 +8422,8 @@
     // גרסה חדשה הותקנה ברקע: בשניות הראשונות אחרי הפתיחה (ולא באמצע כתיבה) טוענים מחדש מיד; אחרת היא תיפתח בפעם הבאה
     navigator.serviceWorker.addEventListener('controllerchange', async () => {
       if (!hadSw) return; // התקנה ראשונה: אין גרסה ישנה
-      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
+      const typing = [dlg, textDlg, pgDlg, triDlg].some((d) => !d.hidden); // חלון עם טקסט פתוח: לא לאבד את מה שהוקלד
+      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused || typing) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
       flushLive();
       try { await saveChain; } catch (e) { /* ignore */ }
       location.reload();
