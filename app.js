@@ -1832,7 +1832,7 @@
   // חץ בקו אחד: גוף ארוך + ראש (שתי כנפיים ליד הקצה, אחת מכל צד, שחוזרות אחורה). גם כשהראש צויר קודם
   function arrowOne(P, big) {
     const keep = [0];
-    rdp(P, big * 0.05, 0, P.length - 1, keep);
+    rdp(P, Math.max(1.5, big * 0.05), 0, P.length - 1, keep); // מינימום 1.5: בחץ קטן רעד של היד לא נעשה פינה
     keep.push(P.length - 1);
     const V = keep.sort((a, b) => a - b).map((i) => P[i]);
     if (V.length < 4) return null;
@@ -1840,7 +1840,7 @@
     let tail, tip, head;
     if (seg(0) >= seg(V.length - 2)) { tail = V[0]; tip = V[1]; head = V.slice(2); } else { tail = V[V.length - 1]; tip = V[V.length - 2]; head = V.slice(0, -2); }
     const L = Math.hypot(tip[0] - tail[0], tip[1] - tail[1]);
-    if (L < 40) return null;
+    if (L < 14) return null; // גם חץ קטן (חצי משבצת ומעלה)
     const ux = (tip[0] - tail[0]) / L, uy = (tip[1] - tail[1]) / L;
     let left = 0, right = 0;
     for (const h of head) {
@@ -1882,7 +1882,7 @@
       else if (!st.shape && st.n >= 2) {
         const Q = [];
         for (let j = 0; j < st.n; j++) Q.push([st.pts[j * 3], st.pts[j * 3 + 1]]);
-        ends = straight(Q, Math.max(30, arm * 1.2), 0.07);
+        ends = straight(Q, Math.max(12, arm * 1.2), 0.07, 2); // גם קו קצר
       }
       if (!ends) continue;
       for (let e = 0; e < 2; e++) {
@@ -1941,10 +1941,12 @@
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
     const s0 = P[0], e0 = P[n - 1], gap = Math.hypot(e0[0] - s0[0], e0[1] - s0[1]);
+    const ar1 = arrowOne(P, big); // חץ קודם: בחץ קטן קצה הכנף קרוב להתחלה, והוא נראה "סגור"
+    if (ar1) return ar1;
     if (gap > Math.max(Math.min(16, len * 0.5), len * 0.18)) { // פתוח: קו ישר, חץ או קו שבור (קו קצר: הקצוות רחוקים ביחס לאורך)
       const ln = straight(P, 12, 0.07, 2); // גם קו קצר (חצי משבצת), אבל ישר באמת (עקומה קטנה לא נעשית קו)
       if (ln) { const [x, y] = snapEnd(ln[0][0], ln[0][1], ln[1][0], ln[1][1]); return { k: 'line', p: [ln[0][0], ln[0][1], x, y] }; }
-      return arrowOne(P, big) || polyOpen(P, big);
+      return polyOpen(P, big);
     }
     // סגור. אם הקו עבר את נקודת ההתחלה (סגירה עם "זנב"), חותכים את מה שאחרי נקודת הסגירה
     let cut = n - 1, cd = Infinity;
