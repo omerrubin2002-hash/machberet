@@ -164,7 +164,7 @@
     let dbp = null;
     function open() {
       if (!dbp) {
-        dbp = new Promise((res, rej) => {
+        const mine = dbp = new Promise((res, rej) => {
           const r = indexedDB.open('machberet', 3);
           r.onupgradeneeded = (ev) => {
             const db = r.result;
@@ -179,20 +179,32 @@
               db.createObjectStore('files', { keyPath: 'id' });                              // קובצי PDF מיובאים
             }
           };
-          r.onsuccess = () => res(r.result);
-          r.onerror = () => rej(r.error);
+          r.onsuccess = () => {
+            const db = r.result;
+            // חיבור שהמערכת סגרה (אנדרואיד אחרי זמן בלי שימוש) / גרסה חדשה של המאגר: בפעם הבאה פותחים חיבור חדש
+            db.onclose = () => { if (dbp === mine) dbp = null; };
+            db.onversionchange = () => { db.close(); if (dbp === mine) dbp = null; };
+            res(db);
+          };
+          r.onerror = () => { if (dbp === mine) dbp = null; rej(r.error); }; // לא להישאר תקוע בשגיאה עד פתיחה מחדש
         });
       }
       return dbp;
     }
     // טרנזקציה אחת; מחזיר את תוצאת הבקשה ש-fn מחזירה (אם יש), אחרי שהטרנזקציה הושלמה
-    async function run(stores, mode, fn) {
+    async function run(stores, mode, fn, again) {
       const db = await open();
-      return new Promise((res, rej) => {
-        let t;
+      let t;
+      try {
         if (mode === 'readwrite') {
           try { t = db.transaction(stores, mode, { durability: 'strict' }); } catch (e) { t = db.transaction(stores, mode); }
         } else t = db.transaction(stores, mode);
+      } catch (e) { // החיבור נסגר בלי הודעה: חיבור חדש וניסיון אחד נוסף
+        if (again || !e || e.name !== 'InvalidStateError') throw e;
+        dbp = null;
+        return run(stores, mode, fn, true);
+      }
+      return new Promise((res, rej) => {
         const out = fn((n) => t.objectStore(n));
         t.oncomplete = () => res(out instanceof IDBRequest ? out.result : out);
         t.onerror = () => rej(t.error);
@@ -347,7 +359,7 @@
   }
   // צורה (קו / חץ / מלבן / משולש…): קטעים ישרים בלי החלקה, ופינות חדות (בלי זה ההחלקה של כתב היד מעגלת את הפינות)
   function buildShapePath(st) {
-    const p = new Path2D(), P = st.pts, n = st.n, r = radiusAt(st, P[2], 0);
+    const p = new Path2D(), P = st.pts, n = st.n, r = baseRadius(st, P[2]); // (לא radiusAt: במכחול / נובע דק זה ההתחדדות בהתחלה = דק מאוד)
     addDot(p, P[0], P[1], r);
     for (let i = 0; i < n - 1; i++) addCapsule(p, P[i * 3], P[i * 3 + 1], r, P[i * 3 + 3], P[i * 3 + 4], r);
     const closed = n > 3 && Math.hypot(P[0] - P[(n - 1) * 3], P[1] - P[(n - 1) * 3 + 1]) < 0.01;
@@ -3130,7 +3142,7 @@
       const ls = inkLines(ink), hs = ls.map((l) => l.y1 - l.y0).sort((a, b) => a - b), h = hs[hs.length >> 1] || 30;
       const he = lines.some((t) => /[֐-׿]/.test(t)) && !lines.some((t) => /[=+\d]/.test(t));
       const im = await textImage(lines.map((t, i) => ({ t, h: ls[i] ? ls[i].y1 - ls[i].y0 : h, c: [t] })), ink, he ? 'he' : 'en');
-      commit({ add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) });
+      commit({ add: S.keep.filter(notHl).concat([im]), remove: S.whole.filter((st) => !st.img && notHl(st)).concat(S.remove.filter(notHl)) });
       selectImage(im);
       render();
       updateUI();
@@ -3345,6 +3357,8 @@
   function convertMenu(cx, cy) {
     showCtx(cx, cy, [['עברית', () => convertSelection('he')], ['English', () => convertSelection('en')]]);
   }
+  // המרה (כתב / נוסחה) לא כוללת מדגש: המדגש נשאר בדף כמו שהוא (קודם נמחק ולא חזר גם ב"חזרה לכתב")
+  const notHl = (st) => st.type !== 'hl';
   async function convertSelection(lang) {
     if (!sel || busy() || converting) return;
     const P = inkRec(); if (!P) return;
@@ -3373,7 +3387,7 @@
       if (!texts.length) { info('לא זיהיתי טקסט בבחירה. אפשר לנסות שוב.'); return; }
       if (sel !== S) return; // הבחירה השתנתה בינתיים
       const im = await textImage(texts, ink, lang);
-      const action = { add: S.keep.concat([im]), remove: S.whole.filter((st) => !st.img).concat(S.remove) };
+      const action = { add: S.keep.filter(notHl).concat([im]), remove: S.whole.filter((st) => !st.img && notHl(st)).concat(S.remove.filter(notHl)) };
       commit(action);
       selectImage(im);
       render();
@@ -6048,7 +6062,7 @@
         if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:')) return null;
         const mime = typeof a.mime === 'string' ? a.mime : 'audio/webm';
         if (a.ref) { // הקול שמור ב-Drive כקובץ נפרד; יורד בשחזור (fetchRefAudio)
-          if (!(fin(a.size) && a.size > 0)) return null;
+          if (!(fin(a.size) && a.size >= 0)) return null; // (הקלטה ריקה לא מפילה את כל הגיבוי)
           auds.push({ id: a.id, name: '', ref: true, size: a.size, mime });
           continue;
         }
@@ -6067,6 +6081,10 @@
         const crop = Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(fin) ? m.crop : [0, 0, 1, 1];
         const mime = typeof m.mime === 'string' ? m.mime : 'image/png';
         const r = { id: m.id, page: m.page, blob: b64Blob(m.data, mime), mime, crop };
+        // טקסט מוקלד / כתב שהומר: הפרטים לעריכה ול"חזרה לכתב" (בלי זה, אחרי שחזור זו רק תמונה)
+        const k = m.ink;
+        if (k && typeof k === 'object' && typeof k.text === 'string' && Array.isArray(k.strokes) && k.box && typeof k.box === 'object' &&
+          (k.typed === undefined || (k.typed && typeof k.typed === 'object'))) r.ink = k;
         if (isNew) Object.assign(r, { cx: m.cx, cy: m.cy, iw: m.iw, ih: m.ih, ang: fin(m.ang) ? m.ang : 0 });
         else Object.assign(r, { x: m.x, y: m.y, w: m.w, h: m.h, rot: [0, 90, 180, 270].includes(m.rot) ? m.rot : 0 });
         imgs.push(imgRec(makeImg(r)));
@@ -6327,10 +6345,11 @@
     const s = scriptCfg();
     for (let i = 0; ; i++) {
       let r = null, j = null;
+      const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 30000); // רשת תקועה: לא להשאיר את הסנכרון "עסוק" לתמיד
       try {
-        r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key }), cache: 'no-store', redirect: 'follow' });
+        r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
         if (r.ok) j = await r.json().catch(() => null);
-      } catch (e) { /* רשת */ }
+      } catch (e) { /* רשת / זמן */ } finally { clearTimeout(timer); }
       if (j && j.token) { setToken(j.token, 1800); return; } // הטוקן של הסקריפט תקף עד שעה; מבקשים חדש אחרי חצי שעה
       if (j && j.error === 'key') throw needAuth();
       if (i >= 2) throw new Error('script ' + (r ? r.status : 'net'));
@@ -6864,7 +6883,7 @@
       for (let i = 1; i <= n; i++) {
         const p = await doc.getPage(i);
         const v = p.getViewport({ scale: 1 });
-        pages.push({ id: uid(), type: 'blank', bg: { file: fileId, n: i, h: Math.round(PAGE_W * v.height / v.width * 100) / 100 } });
+        pages.push({ id: uid(), type: 'blank', bg: { file: fileId, n: i, h: Math.round(PAGE_W0 * v.height / v.width * 100) / 100 } });
         p.cleanup();
         if (n > 20 && i % 10 === 0) toast('מייבא… ' + i + '/' + n);
       }
@@ -6954,7 +6973,7 @@
     const pdfjs = await loadPdfjs(), OPS = pdfjs.OPS, names = {};
     for (const k in OPS) names[OPS[k]] = k;
     const page = await doc.getPage(n);
-    const vp = page.getViewport({ scale: 1 }), k0 = PAGE_W / vp.width;
+    const vp = page.getViewport({ scale: 1 }), k0 = PAGE_W0 / vp.width;
     const ol = await page.getOperatorList();
     page.cleanup();
     for (const f of ol.fnArray) if (!INK_OK_OPS.includes(names[f])) return null;
@@ -6985,7 +7004,7 @@
         if (f === OPS.stroke) { // קווי הדף: אופקי / אנכי
           for (const s of subs) if (s.length === 2) {
             const dx = Math.abs(s[1][0] - s[0][0]), dy = Math.abs(s[1][1] - s[0][1]);
-            if (dy < 0.5 && dx > PAGE_W * 0.5) hz++; else if (dx < 0.5 && dy > PAGE_W * 0.5) vt++;
+            if (dy < 0.5 && dx > PAGE_W0 * 0.5) hz++; else if (dx < 0.5 && dy > PAGE_W0 * 0.5) vt++;
           }
         } else for (const s of subs) if (s.length >= 2) list.push({ P: s, color, hl: alpha < 0.9 });
         path = null;
@@ -7242,7 +7261,7 @@
     c.width = 0;
     if (!blob) throw new Error('encode');
     const emb = await doc.embedJpg(new Uint8Array(await blob.arrayBuffer()));
-    page.drawImage(emb, { x: 0, y: Hpt - pg.bg.h * k, width: PAGE_W * k, height: pg.bg.h * k });
+    page.drawImage(emb, { x: 0, y: Hpt - pg.bg.h * k, width: PAGE_W0 * k, height: pg.bg.h * k });
   }
   let exportBusy = false;
   async function exportPdf(pages, name) {
@@ -7268,7 +7287,7 @@
               const cb = sp.getCropBox();
               emb = await doc.embedPage(sp, { left: cb.x, bottom: cb.y, right: cb.x + cb.width, top: cb.y + cb.height });
               rot = ((sp.getRotation().angle % 360) + 360) % 360;
-              k = (rot % 180 ? emb.height : emb.width) / PAGE_W;
+              k = (rot % 180 ? emb.height : emb.width) / PW;
             } catch (e) { console.error(e); emb = null; }
           }
         }
@@ -8472,6 +8491,7 @@
       if (line) out.push({ t: line, rtl });
     }
     while (out.length && !out[out.length - 1].t) out.pop();
+    if (!out.length) return; // רק רווחים / שורות ריקות: אין מה להדביק
     const cw = Math.min(maxW, Math.max(...out.map((l) => m.measureText(l.t).width)) + pad * 2), chh = out.length * gap + pad;
     const K = Math.max(1, Math.min(4, Math.sqrt(14e6 / (cw * chh))));
     const c = document.createElement('canvas');
@@ -8578,7 +8598,9 @@
     navigator.serviceWorker.addEventListener('controllerchange', async () => {
       if (!hadSw) return; // התקנה ראשונה: אין גרסה ישנה
       const typing = [dlg, textDlg, pgDlg, triDlg].some((d) => !d.hidden); // חלון עם טקסט פתוח: לא לאבד את מה שהוקלד
-      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused || typing) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
+      // גם לא באמצע סנכרון Drive / גיבוי / ייבוא / ייצוא / המרה / תמלול / סיכום (הגרסה תיפתח בפעם הבאה)
+      const working = drv.busy || backupBusy || importBusy || exportBusy || converting || mathBusy || trBusy || summing;
+      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused || typing || working) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
       flushLive();
       try { await saveChain; } catch (e) { /* ignore */ }
       location.reload();
