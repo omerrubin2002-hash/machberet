@@ -1,11 +1,13 @@
 // מטמון קודם (פתיחה מהירה), עדכון דרך גרסה חדשה של הקובץ הזה
-const CACHE = 'machberet-v63';
+const CACHE = 'machberet-v64';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable.png',
   './lib/pdf.min.js', './lib/pdf.worker.min.js', './lib/pdf-lib.min.js'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
+  // ?v= עם מספר הגרסה: עוקף גם את המטמון של שרת GitHub (עד 10 דק'), כדי שגרסה חדשה לא תישמר עם קובץ ישן.
+  // החיפוש ב-fetch מתעלם מ-?v= (ignoreSearch), אז הבקשות הרגילות מוצאות אותם
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f + '?v=' + CACHE, { cache: 'reload' })))));
   self.skipWaiting();
 });
 
