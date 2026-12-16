@@ -1322,6 +1322,7 @@
       fillWorld(ictx, p, live);
     }
     fillWorld(mctx, p, live);
+    holdCheck(); // גם בלי שום תזוזה: לחיצה ארוכה בעט על צורה = עריכה
   }
   // אחרי הרמת העט: השכבה המהירה מוסתרת רק אחרי 2 פריימים, כשהקנבס הראשי כבר מציג את הקו (בלי הבהוב)
   let inkHideRaf = 0;
@@ -1631,23 +1632,29 @@
     hs.forEach(([hx, hy], i) => { const d = Math.hypot(hx - x, hy - y); if (d < bd) { bd = d; best = i; } });
     return best;
   }
-  // הקשה על צורה קיימת (בכלי הצורות או בלאסו): מופיעות הידיות שלה
-  function editShapeAt(x, y) {
-    const R = 14 / view.s;
+  // הקשה על צורה קיימת (בכלי הצורות או בלאסו), או לחיצה ארוכה עליה (אצבע / עט): מופיעות הידיות שלה.
+  // lineOnly: רק על הקו עצמו (לחיצה ארוכה בתוך מסגרת גדולה לא תתפוס אותה במקום תפריט ההדבקה)
+  function editShapeAt(x, y, lineOnly) {
+    const best = shapeAt(x, y, lineOnly);
+    if (!best) return false;
+    shapeEdit = { st: best }; drawShapeHandles();
+    return true;
+  }
+  function shapeAt(x, y, lineOnly) {
+    const R = (lineOnly ? 18 : 14) / view.s;
     let best = null, area = Infinity;
     for (let i = strokes.length - 1; i >= 0; i--) {
       const st = strokes[i];
       if (!st.shape) continue;
       if (hitStrokeSeg(st, x, y, x, y, R)) { best = st; break; } // על הקו
-      if (st.shape.k !== 'line' && st.shape.k !== 'arrow' && st.shape.k !== 'pl') { // בתוך צורה סגורה: הקטנה ביותר
+      if (!lineOnly && st.shape.k !== 'line' && st.shape.k !== 'arrow' && st.shape.k !== 'pl') { // בתוך צורה סגורה: הקטנה ביותר
         const poly = shapePoly(st.shape, st.size);
         if (ptInPoly(x, y, poly)) { const b = polyBox(poly), a = (b[2] - b[0]) * (b[3] - b[1]); if (a < area) { area = a; best = st; } }
       }
     }
-    if (!best) return false;
-    shapeEdit = { st: best }; drawShapeHandles();
-    return true;
+    return best;
   }
+  const shapeHint = () => toast('גוררים את הנקודות לשינוי הצורה והגודל');
   function ptInPoly(x, y, P) {
     let inside = false;
     for (let i = 0, j = P.length - 2; i < P.length; j = i, i += 2) {
@@ -1703,7 +1710,20 @@
     holdTimer = setTimeout(() => holdFire(L), HOLD_MS);
   }
   function holdFire(L) {
-    if (live !== L || L.shaped || L.n < 6) return;
+    if (live !== L || L.shaped) return;
+    // העט נלחץ במקום אחד (בלי לכתוב) על קו של צורה: הנקודה לא נשמרת, ומופיעות הידיות של הצורה
+    const b = polyBox(Array.from({ length: L.n * 2 }, (_, i) => L.pts[(i >> 1) * 3 + (i & 1)]));
+    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 6) {
+      const st = shapeAt(L.pts[0], L.pts[1], true);
+      if (!st) return;
+      clearTimeout(holdTimer);
+      live = null;
+      if (L.fast) inkC.style.visibility = 'hidden';
+      overlayDirty = true; clearOverlay(); render();
+      shapeEdit = { st }; drawShapeHandles(); shapeHint();
+      return;
+    }
+    if (!settings.holdShape || L.n < 6) return;
     let sh = null;
     try { sh = arrowJoin(L.pts, L.n) || recognizeShape(L.pts, L.n); } catch (err) { console.error(err); }
     if (!sh) return;
@@ -2399,6 +2419,8 @@
     if (!S.items.length) return;
     // חלק מטקסט מוקלד: הבחירה נשארת בצורת הלאסו (ולא מסגרת סביב כל הטקסט), והצבע רק לאותיות שבפנים
     sel = S.items.length === 1 && S.items[0].img && !S.part.size ? makeSel(S.items) : S;
+    // צורה אחת שלמה בלאסו: הידיות שלה (שינוי גודל/צורה), וגרירה בפנים = הזזה
+    if (S.items.length === 1 && S.items[0].shape && !S.remove.length && S.whole.includes(S.items[0])) sel.shapeSt = S.items[0];
     updateUI();
     drawSelOverlay();
   }
@@ -2456,6 +2478,11 @@
     octx.strokeStyle = SEL_BLUE;
     octx.stroke();
     octx.setLineDash([]);
+    if (sel.shapeSt && strokes.includes(sel.shapeSt)) { // צורה: הידיות שלה במקום ארבע הפינות
+      if (!(selDrag && selDrag.lifted)) drawHandleDots(sel.shapeSt.shape);
+      overlayDirty = true;
+      return;
+    }
     for (const [hx, hy] of selHandles(poly, s, !!sel.img)) {
       octx.beginPath();
       octx.arc(hx, hy, 8 / s, 0, Math.PI * 2);
@@ -2537,6 +2564,12 @@
       if (Math.hypot(x - rx, y - ry) * view.s < near) return { mode: 'rot' };
       if (sel.crop) for (const [mx, my, e] of cropMids(sel.img)) if (Math.hypot(x - mx, y - my) * view.s < near) return { mode: 'crop', edge: e };
     }
+    if (sel.shapeSt && strokes.includes(sel.shapeSt)) {
+      let bi = -1, bd = near;
+      shapeHandles(sel.shapeSt.shape).forEach(([hx, hy], i) => { const d = Math.hypot(x - hx, y - hy) * view.s; if (d < bd) { bd = d; bi = i; } });
+      if (bi >= 0) return { mode: 'shapeH', i: bi };
+      return inPoly(sel.poly, x, y) || shapeAt(x, y, false) === sel.shapeSt ? { mode: 'move' } : null;
+    }
     const hs = selHandles(sel.poly, view.s, !!sel.img);
     for (let i = 0; i < 4; i++) {
       if (Math.hypot(x - hs[i][0], y - hs[i][1]) * view.s < near) return { mode: 'scale', h: hs[i], anchor: hs[(i + 2) % 4] };
@@ -2545,6 +2578,12 @@
     return null;
   }
   function startSelDrag(e, x, y, hit) {
+    if (hit.mode === 'shapeH') { // ידית של צורה בלאסו: עוברים לעריכת הצורה (כמו ידיות אחרי ציור)
+      const st = sel.shapeSt;
+      clearSelection();
+      shapeEdit = { st, drag: { pointerId: e.pointerId, i: hit.i, st2: null, touch: e.pointerType === 'touch' } };
+      return;
+    }
     selDrag = {
       pointerId: e.pointerId, touch: e.pointerType === 'touch', mode: hit.mode, h: hit.h, anchor: hit.anchor,
       x0: x, y0: y, sx: e.clientX, sy: e.clientY, lifted: false, T: { k: 1, tx: 0, ty: 0 },
@@ -2613,7 +2652,9 @@
     const moved = sel.items.map((st) => transformStroke(st, D.T));
     const action = { add: sel.keep.concat(moved), remove: sel.whole.concat(sel.remove) };
     renderHide = renderExtra = null;
+    const wasShape = !!sel.shapeSt;
     sel = makeSel(moved, tPoly(sel.poly, D.T), sel.crop);
+    if (wasShape && moved.length === 1) sel.shapeSt = moved[0];
     commit(action);
     render();
   }
@@ -2716,6 +2757,7 @@
       if (!im && (x < 0 || x > PAGE_W || y < 0 || y > PAGE_H)) return; // מחוץ לדף
       gesture = null; tap = null;
       t.ignored = true;
+      if (shapeAt(x, y, true)) { clearSelection(); editShapeAt(x, y, true); shapeHint(); return; } // לחיצה ארוכה על צורה: ידיות
       if (im) { // לחיצה ארוכה על תמונה: בוחרת רק את התמונה (בלי הכתב שעליה), ותפריט
         selectImage(im);
         const items = selMenuItems(L.cx, L.cy);
@@ -3613,7 +3655,12 @@
     clearLongPress();
     ctxMenu.hidden = true;
     if (selDrag && selDrag.touch) cancelSelDrag(); // אצבע שנייה: עוברים לזום/גלילה
+    if (shapeEdit && shapeEdit.drag && shapeEdit.drag.touch) endShapeHandle(); // אצבע שנייה בזמן גרירת ידית: הגרירה נגמרת
     const n = activeIds().length;
+    if (n === 1 && shapeEdit && !shapeEdit.drag && !viewOnly) { // אצבע על ידית של צורה: גרירה משנה אותה
+      const hi = shapeHandleHit(wx(e.clientX), wy(e.clientY));
+      if (hi >= 0) { stopInertia(); tap = null; shapeEdit.drag = { pointerId: e.pointerId, i: hi, st2: null, touch: true }; return; }
+    }
     if (n === 1 && sel) { // אצבע על הבחירה: מזיזה / משנה גודל, ולחיצה ארוכה = העתקה
       const x = wx(e.clientX), y = wy(e.clientY), hit = selHit(x, y, true);
       if (hit) {
@@ -3648,6 +3695,7 @@
     const far = Math.hypot(t.x - t.sx, t.y - t.sy) > TAP_SLOP;
     if (far && lp && lp.id === e.pointerId) clearLongPress();
     if (tap && !tap.moved && far) tap.moved = true;
+    if (shapeEdit && shapeEdit.drag && shapeEdit.drag.pointerId === e.pointerId) { moveShapeHandle(wx(e.clientX), wy(e.clientY)); return; }
     if (selDrag && selDrag.touch && e.pointerId === selDrag.pointerId) {
       if (Math.hypot(t.x - t.sx, t.y - t.sy) > TOUCH_SLOP) clearLongPress();
       moveSelDrag(e);
@@ -3744,6 +3792,7 @@
     // מגע שהמערכת "לקחה" (למשל מחווה של שלוש אצבעות בטאבלט): לא מבטלים/משחזרים בטעות
     if (e.type === 'pointercancel' && tap) tap.invalid = true;
     if (lp && lp.id === e.pointerId) clearLongPress();
+    if (shapeEdit && shapeEdit.drag && shapeEdit.drag.pointerId === e.pointerId) { endShapeHandle(); return; }
     if (selDrag && selDrag.touch && e.pointerId === selDrag.pointerId) {
       if (e.type === 'pointercancel') cancelSelDrag(); else endSelDrag();
       return;
@@ -3908,7 +3957,7 @@
       if (live.shaped) return; // כבר הפך לצורה (החזקה): שאר התנועה לא משנה
       for (const ce of list) addLivePoint(wx(ce.clientX), wy(ce.clientY), pressureOf(ce));
       liveDraw(); // בלי חיזוי: הוא גרם לקפיצות בדיו
-      if (settings.holdShape && live.type !== 'hl') holdCheck();
+      if (live.type !== 'hl') holdCheck(); // החזקה: צורה נקייה (אם דולק בהגדרות), או לחיצה ארוכה על צורה = עריכה
     } else if (shapeLive && e.pointerId === shapeLive.pointerId) {
       moveShape(wx(e.clientX), wy(e.clientY));
     } else if (laserLive && e.pointerId === laserLive.pointerId) {
