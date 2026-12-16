@@ -2831,21 +2831,22 @@
   const GEMINI_LITE = 'gemini-3.5-flash-lite';
   const liteModel = () => settings.ai.auto.lite || GEMINI_LITE;
   let aiUsed = ''; // המודל שענה בפועל בקריאה האחרונה
-  async function gemini(req, ms) {
+  // quiet: קריאה ברקע (תמלול בתור): בלי הודעות "עמוס / עובר ל-…" על המסך; המצב מוצג ברשימת ההקלטות
+  async function gemini(req, ms, quiet) {
     const main = aiModel(), lite = liteModel();
-    try { const t = await gemini2(req, ms, main); aiUsed = main; return t; } catch (e) {
+    try { const t = await gemini2(req, ms, main, quiet); aiUsed = main; return t; } catch (e) {
       // מודל אוטומטי שנעלם (404): חוזרים למודל הקודם שעבד, ומנסים שוב
       if (e && e.ai === 'model' && !settings.ai.model.trim() && settings.ai.auto.main === main) {
         settings.ai.auto.main = settings.ai.auto.prevMain || ''; settings.ai.auto.at = 0; saveSettings();
-        if (aiModel() !== main) return gemini(req, ms);
+        if (aiModel() !== main) return gemini(req, ms, quiet);
       }
       if (!(e && (e.ai === 'quota' || e.ai === 'busy' || e.ai === 'slow')) || main === lite) throw e;
-      toast(e.ai === 'quota' ? 'המכסה של ' + main + ' נגמרה להיום, עובר ל-' + lite
+      if (!quiet) toast(e.ai === 'quota' ? 'המכסה של ' + main + ' נגמרה להיום, עובר ל-' + lite
         : main + (e.ai === 'slow' ? ' איטי מדי' : ' עמוס') + ', עובר ל-' + lite);
-      try { const t = await gemini2(req, ms, lite); aiUsed = lite; return t; } catch (e2) {
+      try { const t = await gemini2(req, ms, lite, quiet); aiUsed = lite; return t; } catch (e2) {
         if (e2 && e2.ai === 'model' && settings.ai.auto.lite === lite) {
           settings.ai.auto.lite = settings.ai.auto.prevLite || ''; settings.ai.auto.at = 0; saveSettings();
-          if (liteModel() !== lite) { const t = await gemini2(req, ms, liteModel()); aiUsed = liteModel(); return t; }
+          if (liteModel() !== lite) { const t = await gemini2(req, ms, liteModel(), quiet); aiUsed = liteModel(); return t; }
         }
         throw e2;
       }
@@ -2886,11 +2887,11 @@
   }
   setTimeout(() => aiAutoCheck(false), 90e3); // לא בזמן פתיחת האפליקציה
   // עומס זמני אצל Google (500/503/504): מנסים שוב עוד פעמיים (אחרי 4 ו-10 שנ'), ואז המודל הקל
-  async function gemini2(req, ms, model) {
+  async function gemini2(req, ms, model, quiet) {
     for (let i = 0; ; i++) {
       try { return await gemini1(req, ms, model); } catch (e) {
         if (!(e && e.ai === 'busy') || i >= 2) throw e;
-        toast('Gemini עמוס, מנסה שוב…');
+        if (!quiet) toast('Gemini עמוס, מנסה שוב…');
         await new Promise((r) => setTimeout(r, i ? 10000 : 4000));
       }
     }
@@ -7853,7 +7854,7 @@
         const text = await gemini({
           contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data } }, { text: TR_PROMPT }] }],
           generationConfig: { responseMimeType: 'application/json', responseSchema: TR_SCHEMA },
-        }, 345000);
+        }, 345000, true); // ברקע: בלי הודעות על המסך
         segs = trSegs(text, m.dur / 1000);
         model = aiUsed;
       } catch (e) {
@@ -7916,7 +7917,6 @@
     return j.result;
   }
   async function whisper(mime, data, dur) {
-    toast('Gemini לא זמין, מתמלל ב-Whisper…');
     const res = await scriptOp({ op: 'whisper', mime, data, lang: 'he', prompt: 'הרצאה באוניברסיטה, הנדסת חשמל. מונחים באנגלית נשארים באנגלית.' }, 345000);
     const segs = [];
     let last = 0;
@@ -7933,7 +7933,7 @@
     if (segs.length) {
       try {
         const txt = segs.map((x) => x[1]).join(' ').slice(0, 30000);
-        segs.title = cleanTitle(await gemini2({ contents: [{ role: 'user', parts: [{ text: 'זה תמלול של הרצאה. כתוב רק כותרת בעברית לנושאים העיקריים שנלמדו (1 עד 4), כל אחד בכמה מילים, מופרדים ב-" · ". בלי שום טקסט נוסף.\n\n' + txt }] }] }, 30000, liteModel()));
+        segs.title = cleanTitle(await gemini2({ contents: [{ role: 'user', parts: [{ text: 'זה תמלול של הרצאה. כתוב רק כותרת בעברית לנושאים העיקריים שנלמדו (1 עד 4), כל אחד בכמה מילים, מופרדים ב-" · ". בלי שום טקסט נוסף.\n\n' + txt }] }] }, 30000, liteModel(), true));
       } catch (e) { console.error('title', e); }
     }
     return segs;
