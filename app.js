@@ -1937,7 +1937,7 @@
     let P = [];
     for (let i = 0; i < n; i++) P.push([pts[i * 3], pts[i * 3 + 1]]);
     const b0 = polyBox(P.flat()), big = Math.max(b0[2] - b0[0], b0[3] - b0[1]);
-    if (big < 20) return null;
+    if (big < 12) return null; // גם צורות קטנות (מסגרת סביב מספר / תשובה)
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
     const s0 = P[0], e0 = P[n - 1], gap = Math.hypot(e0[0] - s0[0], e0[1] - s0[1]);
@@ -1950,31 +1950,39 @@
     let cut = n - 1, cd = Infinity;
     for (let i = Math.floor(n * 0.7); i < n; i++) { const d = Math.hypot(P[i][0] - s0[0], P[i][1] - s0[1]); if (d < cd) { cd = d; cut = i; } }
     if (cut > 2) P = P.slice(0, cut + 1);
-    const C = resample(P, 97).pts.slice(0, 96);
+    const C0 = resample(P, 97).pts.slice(0, 96);
+    // החלקה קלה: רעד של היד (יחסית גדול בצורה קטנה) לא נספר כפינה
+    const smooth = (r) => C0.map((_, i) => { let x = 0, y = 0; for (let d = -r; d <= r; d++) { const q = C0[(i + d + 96) % 96]; x += q[0]; y += q[1]; } return [x / (2 * r + 1), y / (2 * r + 1)]; });
+    const C = smooth(2), CP = smooth(1); // C: מלבן / עיגול (החלקה חזקה). CP: פינות של מצולע (חלשה, כדי שפינות לא ייעלמו)
     const b = polyBox(C.flat()), w = b[2] - b[0], h = b[3] - b[1];
-    if (Math.min(w, h) < 10) return null;
+    if (Math.min(w, h) < 7) return null;
     const sz = (w + h) / 4; // "רדיוס" ממוצע, לנרמול מרחקים
     // עיגול / אליפסה: מרחק ממוצע מהאליפסה שבתוך המלבן החוסם
     const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = w / 2, ry = h / 2;
     let ellErr = 0;
     for (const q of C) ellErr += Math.abs(Math.hypot((q[0] - cx) / rx, (q[1] - cy) / ry) - 1);
     ellErr /= C.length;
+    // מלבן ישר: כמה הקו קרוב לצלעות של המלבן החוסם. מלבן מהיר עם פינות עגולות עדיין קרוב לצלעות, עיגול לא
+    let rectD = 0;
+    for (const q of C) rectD += Math.min(q[0] - b[0], b[2] - q[0], q[1] - b[1], b[3] - q[1]);
+    rectD /= C.length;
     // מצולע: 3 או 4 הפינות החדות ביותר; משולש אם הוא מתאים כמעט כמו מרובע
-    const cs = findCorners(C, true, 50 * Math.PI / 180).sort((p, q) => q.t - p.t);
+    const cs = findCorners(CP, true, 50 * Math.PI / 180).sort((p, q) => q.t - p.t);
     let poly = null;
     if (cs.length >= 3) {
       const cand = [];
       const ms = [3, 4];
-      if (cs.length >= 5 && cs.length <= 8) ms.push(cs.length); // מצולע חופשי (5-8 פינות)
+      if (cs.length >= 5 && cs.length <= 8 && big >= 40) ms.push(cs.length); // מצולע חופשי (5-8 פינות; בצורה קטנה רעד נראה כמו פינות)
       for (const m of ms) {
         if (cs.length < m || (m === 4 && cs.length > 4 && cs[4].t > cs[3].t * 0.75)) continue; // יותר מ-4 פינות ברורות: לא מרובע
-        const idx = cs.slice(0, m).map((c) => c.i).sort((p, q) => p - q), V = polyFrom(C, idx, sz);
-        cand.push({ V, d: polyDist(C, V) * (1 + 0.25 * (m - 3)) }); // פחות פינות עדיף כשההתאמה דומה
+        const idx = cs.slice(0, m).map((c) => c.i).sort((p, q) => p - q), V = polyFrom(CP, idx, sz);
+        cand.push({ V, d: polyDist(CP, V) * (1 + 0.25 * (m - 3)) }); // פחות פינות עדיף כשההתאמה דומה
       }
       cand.sort((p, q) => p.d - q.d);
       if (cand[0]) poly = cand[0];
     }
     const ellD = ellErr * sz;
+    if (rectD < ellD * 0.8 && rectD < sz * 0.12) { const [x, y] = snapBox(b[0], b[1], b[2], b[3]); return { k: 'rect', p: [b[0], b[1], x, y] }; }
     if (poly && poly.d < sz * 0.14 && (poly.d < ellD * 0.85 || ellErr > 0.12)) {
       const V = poly.V;
       if (V.length >= 5) return { k: 'pg', p: V.flat() };
@@ -2178,45 +2186,63 @@
   }
 
   // ===================== שרבוט למחיקה =====================
-  // שרבוט = תנועה הלוך-חזור (לפחות 4 שינויי כיוון) לאורך הציר הראשי של הקו
   // כדי שמחיקה בשרבוט לא תיראה כמו "הקו נמחק לבד"
   function scribbleToast() { toast('נמחק בשרבוט · ביטול מחזיר'); }
+  // שרבוט = הרבה תנועה בשטח קטן: הלוך-חזור (בכל כיוון, גם כשהיד זזה לאורך המילה) או עיגולים חוזרים.
+  // כתב רגיל לא מגיע לזה: יש בו מעט חזרות חדות ביחס לגודל, והקו לא "ממלא" את השטח.
   function isScribble(st) {
     const n = st.n, p = st.pts;
     if (n < 10) return false;
-    let mx = 0, my = 0;
-    for (let i = 0; i < n; i++) { mx += p[i * 3]; my += p[i * 3 + 1]; }
-    mx /= n; my /= n;
-    let sxx = 0, syy = 0, sxy = 0;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0;
     for (let i = 0; i < n; i++) {
-      const dx = p[i * 3] - mx, dy = p[i * 3 + 1] - my;
-      sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+      const x = p[i * 3], y = p[i * 3 + 1];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (i) len += Math.hypot(x - p[i * 3 - 3], y - p[i * 3 - 2]);
     }
-    const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(th), uy = Math.sin(th);
-    let lo = Infinity, hi = -Infinity;
-    const proj = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = p[i * 3] * ux + p[i * 3 + 1] * uy;
-      proj[i] = t; if (t < lo) lo = t; if (t > hi) hi = t;
-    }
-    const ext = hi - lo;
-    if (ext < 8) return false;
-    // כל מעבר הלוך/חזור צריך לכסות לפחות חצי מהרוחב, ולפחות 5 החלפות כיוון:
-    // אחרת כתיבה רגילה מהירה (למשל אותיות בזיגזג) נחשבה בטעות לשרבוט ומחקה את הקו שלידה
-    const h = ext * 0.5;
-    let dir = 0, ex = proj[0], turns = 0;
-    const start = proj[0];
+    const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h);
+    if (Math.max(w, h) < 8) return false;
+    const ratio = len / diag; // כמה פעמים הקו "עובר" על השטח
+    if (ratio < 1.8) return false;
+    // דגימה במרחקים שווים (רעד קטן של היד לא נספר כשינוי כיוון)
+    const step = Math.max(1.5, diag * 0.015), Q = [[p[0], p[1]]];
+    let acc = 0;
     for (let i = 1; i < n; i++) {
-      const t = proj[i];
-      if (dir === 0) {
-        if (t - start > h) { dir = 1; ex = t; } else if (start - t > h) { dir = -1; ex = t; }
-      } else if (dir === 1) {
-        if (t > ex) ex = t; else if (ex - t > h) { turns++; dir = -1; ex = t; }
-      } else {
-        if (t < ex) ex = t; else if (t - ex > h) { turns++; dir = 1; ex = t; }
-      }
+      const a = Q[Q.length - 1], x = p[i * 3], y = p[i * 3 + 1], d = Math.hypot(x - a[0], y - a[1]);
+      acc = d;
+      if (acc >= step) Q.push([x, y]);
     }
-    return turns >= 5;
+    if (Q.length < 8) return false;
+    // חזרות חדות (פנייה של יותר מ-100° בקטע קצר), כל "רגל" בין חזרות באורך של לפחות רבע מהצד הקצר
+    const minLeg = Math.max(4, Math.min(w, h) * 0.25);
+    let cusps = 0, turn = 0, lastCusp = 0;
+    const cut = [0];
+    for (let i = 2; i < Q.length - 2; i++) {
+      const a = Q[i - 2], b = Q[i], c = Q[i + 2];
+      let d = Math.abs(Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]));
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      if (d > 100 * Math.PI / 180) {
+        let leg = 0;
+        for (let j = lastCusp + 1; j <= i; j++) leg += Math.hypot(Q[j][0] - Q[j - 1][0], Q[j][1] - Q[j - 1][1]);
+        if (leg >= minLeg) { cusps++; lastCusp = i; cut.push(i); }
+      }
+      const q = Q[i - 1];
+      let t = Math.atan2(b[1] - q[1], b[0] - q[0]) - Math.atan2(q[1] - Q[i - 2][1], q[0] - Q[i - 2][0]);
+      while (t > Math.PI) t -= 2 * Math.PI;
+      while (t < -Math.PI) t += 2 * Math.PI;
+      turn += t;
+    }
+    if (cusps >= 4) { // הלוך-חזור: כל "רגל" הפוכה לקודמת ומקבילה לזו שלפניה (בכתב רגיל הכיוונים מגוונים)
+      cut.push(Q.length - 1);
+      const dir = [];
+      for (let j = 1; j < cut.length; j++) { const a = Q[cut[j - 1]], b = Q[cut[j]]; dir.push(Math.atan2(b[1] - a[1], b[0] - a[0])); }
+      const diff = (u, v) => { let d = Math.abs(u - v) % (2 * Math.PI); return d > Math.PI ? 2 * Math.PI - d : d; };
+      let good = 0;
+      for (let j = 0; j < dir.length - 1; j++) {
+        if (diff(dir[j], dir[j + 1]) > 100 * Math.PI / 180 && (j + 2 >= dir.length || diff(dir[j], dir[j + 2]) < 45 * Math.PI / 180)) good++;
+      }
+      if (good >= Math.max(4, (dir.length - 1) * 0.7)) return true;
+    }
+    return ratio >= 3.5 && Math.abs(turn) >= 6 * Math.PI; // עיגולים חוזרים (לפחות 3 סיבובים באותו כיוון)
   }
   function convexHull(p, n) {
     const pts = [];
@@ -4059,8 +4085,10 @@
     if (e.key === 'Escape') { clearSelection(); pagesPanel.hidden = true; if (settings.barHidden) setBarHidden(false); return; }
     if (!(e.ctrlKey || e.metaKey)) return;
     const k = e.key.toLowerCase();
-    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+    // ביטול/שחזור ממקלדת. גם כפתור בעט (בהגדרות העט של Lenovo) יכול לשלוח את זה: הודעה, כדי שיהיה ברור מאיפה הגיע
+    const n0 = undoStack.length, r0 = redoStack.length;
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); if (undoStack.length < n0) toast('בוטל (Ctrl+Z / כפתור בעט) · ↷ מחזיר'); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); if (redoStack.length < r0) toast('שוחזר (Ctrl+Y / כפתור בעט)'); }
   });
 
   // ===================== סרגל =====================
