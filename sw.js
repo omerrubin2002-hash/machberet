@@ -1,5 +1,5 @@
 // מטמון קודם (פתיחה מהירה), עדכון דרך גרסה חדשה של הקובץ הזה
-const CACHE = 'machberet-v79';
+const CACHE = 'machberet-v80';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable.png',
   './lib/pdf.min.js', './lib/pdf.worker.min.js', './lib/pdf-lib.min.js'];
