@@ -100,18 +100,20 @@
   </button>
 </div>
 <div id="menu" hidden>
-  <div class="menu-label">סוג דף</div>
-  <div class="paper-grid" id="paperGrid"></div>
-  <div class="menu-sep"></div>
-  <div class="menu-label">העמוד</div>
-  <button data-cmd="fav" id="favBtn">עמוד מועדף ★</button>
-  <button data-cmd="grow" id="growBtn">דף שגדל (מתארך כשכותבים למטה)</button>
-  <button data-cmd="inf" id="infBtn">דף אינסופי (מתרחב לכל כיוון)</button>
-  <button data-cmd="normal">החזרת הדף לגודל רגיל</button>
-  <button data-cmd="shrink">הקטנת הדף (הסרת החלק הריק בסוף)</button>
-  <button data-cmd="clear">ניקוי הדף</button>
-  <div class="menu-sep"></div>
-  <button class="msub-head" data-sub="add">הוספה<small>תמונה, מצלמה, PDF</small></button>
+  <button class="msub-head" data-sub="paper">סוג דף<small id="paperName"></small></button>
+  <div class="msub" data-sub="paper" hidden>
+    <div class="paper-grid" id="paperGrid"></div>
+  </div>
+  <button class="msub-head" data-sub="page">העמוד</button>
+  <div class="msub" data-sub="page" hidden>
+    <button data-cmd="fav" id="favBtn">עמוד מועדף ★</button>
+    <button data-cmd="grow" id="growBtn">דף שמתארך כשכותבים למטה</button>
+    <button data-cmd="inf" id="infBtn">דף אינסופי</button>
+    <button data-cmd="normal" id="normalBtn">החזרה לגודל רגיל</button>
+    <button data-cmd="shrink" id="shrinkBtn">הסרת החלק הריק בסוף</button>
+    <button data-cmd="clear">ניקוי הדף</button>
+  </div>
+  <button class="msub-head" data-sub="add">הוספה</button>
   <div class="msub" data-sub="add" hidden>
     <button data-cmd="imgGal">תמונה מהגלריה</button>
     <button data-cmd="imgCam">צילום במצלמה</button>
@@ -119,17 +121,17 @@
     <button data-cmd="pdfAdd">עמודים מקובץ PDF</button>
     <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
   </div>
-  <button class="msub-head" data-sub="ai">הקלטות ו-Gemini<small>סיכומים, שאלה, היסטוריה</small></button>
+  <button class="msub-head" data-sub="ai">הקלטות ו-Gemini</button>
   <div class="msub" data-sub="ai" hidden>
     <button data-cmd="recs">הקלטות במחברת</button>
     <button data-cmd="sums">סיכומים במחברת</button>
     <button data-cmd="ask">שאלה על המחברת</button>
     <button data-cmd="aihist">היסטוריית Gemini</button>
   </div>
-  <button class="msub-head" data-sub="view">תצוגה<small>כהה, מסך מלא, גלילה</small></button>
+  <button class="msub-head" data-sub="view">תצוגה</button>
   <div class="msub" data-sub="view" hidden>
     <button data-cmd="cont" id="contBtn">גלילה רציפה בין עמודים</button>
-    <button data-cmd="cross" id="crossBtn">כתיבה בין עמודים (בגלילה רציפה)</button>
+    <button data-cmd="cross" id="crossBtn">כתיבה בין עמודים</button>
     <button data-cmd="fit">התאמה לרוחב המסך</button>
     <button data-cmd="dark" id="darkBtn">מצב כהה</button>
     <button data-cmd="full" id="fullBtn">מסך מלא</button>
@@ -138,12 +140,12 @@
     <button data-cmd="fast" id="fastBtn">כתיבה מהירה (ניסיוני)</button>
     <button data-cmd="finger" id="fingerBtn">ציור באצבע: אוטומטי</button>
   </div>
-  <button class="msub-head" data-sub="save">ייצוא וגיבוי<small>PDF, קובץ גיבוי</small></button>
+  <button class="msub-head" data-sub="save">ייצוא וגיבוי</button>
   <div class="msub" data-sub="save" hidden>
     <button data-cmd="pdfExport">ייצוא ל-PDF</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.46</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.47</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
