@@ -101,6 +101,7 @@
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
+      recentNbs: Array.isArray(s.recentNbs) ? s.recentNbs.filter((x) => typeof x === 'string').slice(0, 8) : [], // מעבר מהיר
       laserKeep: s.laserKeep === true, // מצביע לייזר: הסימון נשאר עד החלפת כלי (כבוי = נעלם לבד)
       // ציור באצבע: auto = רק במכשיר שהעט עוד לא נגע בו אף פעם (penSeen), on = תמיד, off = אף פעם
       finger: ['auto', 'on', 'off'].includes(s.finger) ? s.finger : 'auto',
@@ -592,7 +593,7 @@
     bgBusy = false;
     if (!e.err && e.w < e.want * 0.97) { e.queued = true; bgQueue.push(e); }
     else { const w = e.waiters; e.waiters = []; w.forEach((f) => f()); }
-    assetReady();
+    assetReady(e.pg.bg);
     bgPump();
   }
   // vis: התחום הנראה במסך (רק בציור הראשי). אם התמונה של כל העמוד לא חדה מספיק לזום הזה,
@@ -644,13 +645,24 @@
     } catch (err) { if (!err || err.name !== 'RenderingCancelledException') console.error(err); }
   }
   // רקע / תמונה מוכנים: מציירים מחדש
-  let assetRaf = 0;
-  function assetReady() {
+  // bg = עמוד PDF שסיים להיטען: זורקים רק את התמונות של העמודים עם הרקע הזה (קודם: של כל העמודים השכנים,
+  // ובמחברת PDF הם נבנו מחדש כל הזמן בגלילה)
+  let assetRaf = 0, assetAll = false;
+  const assetBgs = new Set();
+  function assetReady(bg) {
+    if (bg) assetBgs.add(bg.file + ':' + bg.n); else assetAll = true;
     if (assetRaf) return;
     assetRaf = requestAnimationFrame(() => {
       assetRaf = 0;
-      for (const o of others.values()) freeOther(o);
-      invalidateCache(); requestRender();
+      const all = assetAll, keys = new Set(assetBgs);
+      assetAll = false; assetBgs.clear();
+      for (const [id, o] of others) {
+        const pg = all ? null : curNb && curNb.pages.find((p) => p.id === id);
+        if (all || (pg && pg.bg && keys.has(pg.bg.file + ':' + pg.bg.n))) freeOther(o);
+      }
+      const cp = curPg();
+      if (all || (cp && cp.bg && keys.has(cp.bg.file + ':' + cp.bg.n))) invalidateCache();
+      requestRender();
     });
   }
 
@@ -892,13 +904,16 @@
   function warmOthers() {
     warmTimer = 0;
     if (!contOn()) return;
-    if (live || penIsDown || gesture || inertia) { scheduleWarm(300); return; }
+    if (live || penIsDown || gesture) { scheduleWarm(300); return; }
+    // בתנופה (האצבע כבר למעלה): רק עמוד שנראה במסך ועוד אין לו תמונה מוכנה. בנייה אחת עדיפה על ציור כל הקווים בכל פריים
+    const onScreen = inertia ? (o) => o.rel < (H - view.oy) / view.s && o.rel + o.h > -view.oy / view.s : null;
     const cur = curNb.pages.findIndex((p) => p.id === curPage);
     const list = stackPages().filter((o) => o.pg.id !== curPage)
       .sort((a, b) => Math.abs(curNb.pages.indexOf(a.pg) - cur) - Math.abs(curNb.pages.indexOf(b.pg) - cur));
     for (const o of list) {
+      if (onScreen && !onScreen(o)) continue;
       const info = others.get(o.pg.id);
-      if (info && info.strokes && !info.cache) { otherCache(o, info); scheduleWarm(80); return; } // אחד בכל פעם
+      if (info && info.strokes && !info.cache) { otherCache(o, info); scheduleWarm(inertia ? 150 : 80); return; } // אחד בכל פעם
     }
   }
   const otherScale = (h) => Math.min(1, 4096 / h);
@@ -935,7 +950,8 @@
       ctx.fillStyle = 'rgba(0,0,0,0.10)';
       ctx.fillRect(2 / s, 3 / s, o.w, o.h);
       // בתנועה: מהתמונה המוכנה. אם עוד אין, מציירים רק את החלק שעל המסך (ולא בונים תמונה של כל העמוד באמצע הגלילה)
-      if (fast && info.strokes && info.cache) { ctx.imageSmoothingEnabled = true; ctx.drawImage(info.cache, 0, 0, o.w, o.h); continue; }
+      // גם בציור הרגיל, כשהתמונה המוכנה חדה מספיק לזום הזה (זום רחוק): לא לצייר את כל הקווים בכל פריים
+      if (info.strokes && info.cache && (fast || s * dpr <= (info.cache.width / o.w) * 1.25)) { ctx.imageSmoothingEnabled = true; ctx.drawImage(info.cache, 0, 0, o.w, o.h); continue; }
       if (info.strokes && !info.cache) scheduleWarm(400);
       const ly0 = Math.max(0, vy0 - o.rel), ly1 = Math.min(o.h, vy1 - o.rel);
       withH(o.h, () => {
@@ -1135,8 +1151,13 @@
     if (!firstLayout) { cx = (W / 2 - view.ox) / view.s; cy = (H / 2 - view.oy) / view.s; }
     W = r.width; H = r.height; stageLeft = r.left; stageTop = r.top;
     dpr = window.devicePixelRatio || 1;
-    for (const c of [mainC, overC, inkC]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
-    overlayDirty = false;
+    // גודל הקנבסים רק אם באמת השתנה: איפוס מוחק אותם, ושכבת "כתיבה מהירה" (אטומה) נעשית שחורה לרגע
+    const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+    if (mainC.width !== cw || mainC.height !== ch) {
+      for (const c of [mainC, overC, inkC]) { c.width = cw; c.height = ch; }
+      if (ictx) inkC.style.visibility = 'hidden'; // באמצע כתיבה: ממשיכים על הקנבס הראשי (שם הכול כבר מצויר)
+      overlayDirty = false;
+    } else { overlayDirty = true; clearOverlay(); }
     invalidateCache();
     if (firstLayout) { fitWidth(); firstLayout = false; }
     else if (fromBar === true) { view.s = clampScale(view.s); view.oy -= r.top - oldTop; clampView(); }
@@ -2978,7 +2999,7 @@
   }
   // ----- עדכון מודל אוטומטי: פעם בשבוע בודקים ב-Google אם יצא מודל Flash / Flash-Lite חדש יותר -----
   // מודל חדש נבחר רק אם ענה מהר על בקשת בדיקה קצרה. המודל הקודם נשמר (prev) לגיבוי. ההגדרה הידנית גוברת.
-  const verOf = (name, kind) => { const m = String(name).match(kind === 'lite' ? /^gemini-(\d+(?:\.\d+)?)-flash-lite$/ : /^gemini-(\d+(?:\.\d+)?)-flash$/); return m ? +m[1] : 0; };
+  const verOf = (name, kind) => { const m = String(name).match(kind === 'lite' ? /^gemini-(\d+(?:\.\d+)?)-flash-lite$/ : /^gemini-(\d+(?:\.\d+)?)-flash$/); if (!m) return 0; const [a, b] = m[1].split('.'); return +a * 1000 + (+b || 0); }; // 3.10 → 3010 > 3.6 → 3006 (כעשרוני 3.10 = 3.1)
   let aiAutoBusy = false;
   async function aiAutoCheck(force) {
     const a = settings.ai.auto, s = scriptCfg();
@@ -3884,11 +3905,15 @@
     if (dir > 0) return pg && (pg.grow || pg.inf) && !viewOnly ? 'grow' : i < n - 1 ? 'next' : viewOnly ? null : 'new';
     return i > 0 ? 'prev' : null;
   }
+  // מנקים את שכבת הסימונים רק כשההודעה מוצגת / נעלמת (קודם: בכל תזוזת אצבע, וסימוני מצביע וידיות צורה הבהבו בגלילה)
+  let pullHintOn = false;
   function drawPullHint(pull) {
     if (sel) return;
+    const dir = Math.sign(pull), tgt = Math.abs(pull) < 30 ? null : pullTarget(dir);
+    if (!tgt && !pullHintOn) return;
     overlayDirty = true; clearOverlay();
-    const dir = Math.sign(pull), tgt = pullTarget(dir);
-    if (Math.abs(pull) < 30 || !tgt) return;
+    if (!tgt) { pullHintOn = false; if (shapeEdit) drawShapeHandles(); laserRedraw(); return; }
+    pullHintOn = true;
     const ready = Math.abs(pull) >= PULL_PX;
     const text = ready
       ? (tgt === 'grow' ? 'שחרר: הארכת הדף' : tgt === 'new' ? 'שחרר: עמוד חדש' : tgt === 'next' ? 'שחרר: לעמוד הבא' : 'שחרר: לעמוד הקודם')
@@ -3943,7 +3968,7 @@
     if (T && !T.invalid && !T.moved && T.max === 1 && !g.pinched && !sel && performance.now() - T.start < TAP_MS) audioTap(t.x, t.y);
     if (g.frozen) { followScroll(); requestRender(); return; }
     if (g.pull) {
-      if (!sel) { overlayDirty = true; clearOverlay(); }
+      if (!sel && pullHintOn) { pullHintOn = false; overlayDirty = true; clearOverlay(); if (shapeEdit) drawShapeHandles(); laserRedraw(); }
       if (Math.abs(g.pull) >= PULL_PX) { doPull(Math.sign(g.pull)); return; }
     }
     const sm = g.samples || [];
@@ -3960,7 +3985,7 @@
   function startInertia(vx, vy) {
     let last = performance.now();
     const step = (now) => {
-      const dt = Math.min(32, now - last); last = now;
+      const dt = Math.max(0, Math.min(32, now - last)); last = now; // (הזמן של הפריים הראשון יכול להיות לפני ההרמה: לא אחורה)
       const bx = view.ox + vx * dt, by = view.oy + vy * dt;
       view.ox = bx; view.oy = by;
       clampView();
@@ -3981,6 +4006,7 @@
       restoreStartView(gesture);
       gesture = null;
     }
+    if (pullHintOn) { pullHintOn = false; overlayDirty = true; clearOverlay(); } // הודעת "המשך למשוך" לא נשארת על המסך
     tap = null;
     clearLongPress();
     if (selDrag && selDrag.touch) cancelSelDrag();
@@ -4814,7 +4840,10 @@
     return new Promise((res) => { popResolve = res; });
   }
   document.addEventListener('pointerdown', (e) => {
-    if (!popMenuEl.hidden && !popMenuEl.contains(e.target)) closePopMenu(null);
+    if (!popMenuEl.hidden && !popMenuEl.contains(e.target)) {
+      closePopMenu(null);
+      if (e.target.closest && e.target.closest('#stage')) e.stopPropagation(); // הקשה על הדף רק סוגרת את התפריט (לא מציירת נקודה)
+    }
   }, true);
 
   // ----- בחירת סוג דף עם תצוגה מקדימה -----
@@ -4871,14 +4900,17 @@
     loading = true;
     clearOthers();
     curNb = nb; curPage = pg.id; curType = pg.type; PAGE_H = pageH(pg); PAGE_W = pageW(pg);
-    settings.nb = nb.id; settings.page = pg.id; saveSettings();
+    settings.nb = nb.id; settings.page = pg.id;
+    if (settings.recentNbs[0] !== nb.id) settings.recentNbs = [nb.id].concat(settings.recentNbs.filter((x) => x !== nb.id)).slice(0, 8);
+    saveSettings();
     if (nb.last !== pg.id) { nb.last = pg.id; saveRec('notebooks', nb); }
     const h = historyFor(pg.id);
     undoStack = h.u; redoStack = h.r;
     updateUndoUI();
     strokes = []; images = []; pageDirty = false;
     view.s = clampScale(view.s); view.oy = MARGIN; clampView();
-    invalidateCache(); render();
+    // דף ריק מוצג רק אם הטעינה איטית (קודם: תמיד, והיה הבזק של דף ריק בכל מעבר עמוד)
+    const blankT = setTimeout(() => { if (tok === loadToken && loading) { invalidateCache(); render(); } }, 150);
     updatePageUI();
     if (!pagesPanel.hidden) renderPagesPanel();
     try {
@@ -4889,6 +4921,7 @@
       if (images.length) lastId = Math.max(lastId, images[images.length - 1].id);
       strokes = recs.map(makeStroke).sort((a, b) => a.id - b.id);
       if (strokes.length) lastId = Math.max(lastId, strokes[strokes.length - 1].id);
+      clearTimeout(blankT);
     } catch (err) {
       console.error(err);
       if (tok === loadToken) setStatus('⚠ אין גישה לאחסון');
@@ -5167,7 +5200,7 @@
     closePops();
     document.body.classList.toggle('nobar', h);
     showBar.hidden = !h;
-    resize();
+    resize(true); // הדף נשאר באותו מקום במסך (בלי true: זז בחצי גובה הסרגל)
   }
   showBar.addEventListener('click', () => setBarHidden(false));
   function toggleFullscreen() {
@@ -5451,7 +5484,18 @@
     else if (a === 'pdf') pickPdf('new');
   });
   $('#libClose').addEventListener('click', closeLibrary);
-  $('#libBtn').addEventListener('click', openLibrary);
+  // לחיצה ארוכה על כפתור הספרייה: המחברות האחרונות, מעבר בנגיעה אחת (בלי לעבור דרך הספרייה)
+  attachPress($('#libBtn'), openLibrary, async (el) => {
+    if (busy() || !curNb) return;
+    const seen = new Set([curNb.id]), list = [];
+    const add = (nb) => { if (nb && !seen.has(nb.id) && nbAlive(nb) && list.length < 4) { seen.add(nb.id); list.push(nb); } };
+    for (const id of settings.recentNbs) add(lib.notebooks.get(id));
+    for (const nb of aliveNbs().sort(byUpdated)) add(nb); // עד שיש היסטוריה: לפי עדכון אחרון
+    if (!list.length) { toast('אין עוד מחברות'); return; }
+    const id = await popMenu(el, list.map((nb) => ({ label: nb.name, icon: 'book', value: nb.id })), 'מחברות אחרונות');
+    const nb = id && lib.notebooks.get(id);
+    if (nb && nbAlive(nb) && !busy()) openPage(nb.id, nb.last);
+  });
 
   // ----- כרטיסים -----
   // הקשה = פתיחה; לחיצה ארוכה (או לחיצה ימנית) = תפריט
@@ -6423,7 +6467,11 @@
 
   async function gfetch(url, opt, again) {
     opt = opt || {};
-    const r = await fetch(url, Object.assign({}, opt, { headers: Object.assign({ Authorization: 'Bearer ' + drv.token }, opt.headers || {}) }));
+    // זמן קצוב (גם להעלאה גדולה ברשת איטית): בקשה תקועה לא משאירה את Drive "עסוק" עד סגירת האפליקציה
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 180000);
+    let r;
+    try { r = await fetch(url, Object.assign({}, opt, { signal: ac.signal, headers: Object.assign({ Authorization: 'Bearer ' + drv.token }, opt.headers || {}) })); }
+    finally { clearTimeout(timer); }
     if (r.status === 401) {
       dropToken();
       if (scriptCfg() && !again) { await scriptToken(); return gfetch(url, opt, true); } // טוקן פג: מבקשים חדש ומנסים שוב
@@ -6542,8 +6590,8 @@
   }
   // מכין גיבוי של הכול ושם אותו בתיבת היציאה (מחליף גיבוי קודם שעוד לא עלה)
   async function queueDrive() {
-    const sig = libSig();
     const { blob, refs } = await buildBackup({}, true);
+    const sig = libSig(); // אחרי buildBackup: הוא שומר את העמוד הפתוח ומעדכן את התאריך. קודם: חתימה ישנה → גיבוי כפול מיותר
     const created = Date.now();
     await persist(() => DB.putFile({ id: OUTBOX, name: 'machberet-backup-' + fileStamp() + '.json', blob, created, sig, refs }));
     drv.lastQ = created;
@@ -7373,7 +7421,7 @@
     }
     if (!colorEdit.hidden && !colorEdit.contains(t)) colorEdit.hidden = true;
     if (!ctxMenu.hidden && !ctxMenu.contains(t)) ctxMenu.hidden = true;
-    if (!pagesPanel.hidden && !pagesPanel.contains(t) && !t.closest('#pagesBtn') && !t.closest('#dlg') && !t.closest('#pgDlg')) pagesPanel.hidden = true;
+    if (!pagesPanel.hidden && !pagesPanel.contains(t) && !t.closest('#pagesBtn') && !t.closest('#dlg') && !t.closest('#pgDlg') && !t.closest('#popMenu')) pagesPanel.hidden = true;
   });
   menu.addEventListener('click', async (e) => {
     const btn = e.target.closest('button');
@@ -7725,7 +7773,7 @@
       play = { nb, meta, url: URL.createObjectURL(blob) };
       audio.src = play.url;
       player.hidden = false;
-      resize();
+      resize(true); // הדף לא זז כשהנגן נפתח
       updatePlayerUI();
       await audioReady();
       if (!play || play.meta.id !== meta.id) return;
@@ -7739,7 +7787,7 @@
     audio.pause();
     if (play) { URL.revokeObjectURL(play.url); play = null; }
     audio.removeAttribute('src');
-    if (!keepBar && !player.hidden) { player.hidden = true; resize(); }
+    if (!keepBar && !player.hidden) { player.hidden = true; resize(true); }
   }
   function recOnOpen(nbId) { if (play && play.nb.id !== nbId) closePlayer(); }
   let seeking = false;
