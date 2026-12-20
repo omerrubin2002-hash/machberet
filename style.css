@@ -482,7 +482,7 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
 .lib-toprow { display: flex; align-items: flex-start; gap: 10px; }
 #libCrumbs { display: flex; align-items: center; gap: 4px; font-size: 14px; color: var(--l-sub); min-height: 22px; flex-wrap: wrap; }
 #libCrumbs button { width: auto; height: 26px; padding: 0 4px; font: inherit; font-size: 14px; color: var(--l-sub); }
-#libCrumbs .sep { opacity: 0.6; }
+#libCrumbs .sep { opacity: 0.6; width: auto; height: auto; background: none; margin: 0 6px; flex: none; } /* לא הפס של הסרגל */
 #libTitle { margin: 2px 0 0; font-size: 34px; font-weight: 800; letter-spacing: -0.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #libSub { font-size: 14px; color: var(--l-sub); }
 #libClose { width: 44px; height: 44px; border-radius: 50%; margin-inline-start: auto; flex: 0 0 auto; }
@@ -628,3 +628,36 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
   #bar #pagesBtn { width: auto; min-width: 44px; }
   #bar #recBtn { width: auto; min-width: 38px; }
 }
+
+/* ===== מצב כהה מלא (7.46): גם הסרגל, התפריטים, החלונות, רשימת העמודים והנגן — לא רק הדף והספרייה ===== */
+body.dark { --bar: #1f2025; --line: #36383f; --ink: #e6e7eb; --active: #2f3a5c; }
+body.dark #menu, body.dark #palette, body.dark .pop, body.dark #ctxMenu, body.dark .dlg-box, body.dark #popMenu {
+  background: #26272c; color: var(--ink); border-color: #36383f;
+}
+body.dark #popMenu { box-shadow: 0 10px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06); }
+body.dark #popMenu button svg, body.dark .pp-head .pp-tbtn { color: #b8bbc4; }
+body.dark #popMenu .pm-sep { background: #36383f; }
+body.dark #menu .msub { background: rgba(255, 255, 255, 0.04); }
+body.dark .seg { background: #303238; }
+body.dark .seg button.active { background: #4a4d56; box-shadow: none; }
+body.dark .menu-label, body.dark .text-hint, body.dark .custom-title, body.dark .tri-in label, body.dark .tri-info,
+body.dark .pp-n, body.dark .pp-num, body.dark #popMenu .pm-title, body.dark .pp-text.compact .pp-t.empty, body.dark .pp-t.empty { color: #9a9fae; }
+body.dark .dlg-input, body.dark #textArea, body.dark #pgNoteIn, body.dark .tri-in input {
+  background: #1c1d22; color: var(--ink); border-color: #3a3c44;
+}
+body.dark .text-prev { background: #1c1d22; }
+body.dark .dlg-list button, body.dark .rec-row { background: #2c2e34; }
+body.dark .rec-row.sel { background: #2f3a5c; }
+body.dark .dlg-btns button { background: #34363d; color: var(--ink); }
+body.dark .dlg-btns button.ok { background: #3d5fe0; color: #fff; }
+body.dark .dlg-btns button.ok.danger { background: #b3261e; }
+body.dark .dlg-covers button.active { box-shadow: 0 0 0 2px #26272c, 0 0 0 4px #7b93ff; }
+body.dark .pop .wide { background: #3a1f1f; color: #ff8a80; }
+body.dark .pp-item.cur .pp-t:not(.empty), body.dark #plPlay, body.dark .tr-seg .tr-spk.on { color: #8fa6ff; }
+body.dark #plSeek, body.dark .rec-row input { accent-color: #7b93ff; }
+body.dark .esizes .dot { border-color: #b8bbc4; }
+/* עיגולי צבע: טבעת בהירה, כדי שעט שחור / כחול כהה ייראה על סרגל כהה */
+body.dark .swatch > span, body.dark #palette button, body.dark .text-cols button, body.dark #ctxMenu button.ctx-color, body.dark #colorEdit .preview {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.35);
+}
+body.dark .swatch.active > span { box-shadow: 0 0 0 2px var(--bar), 0 0 0 4px #9fb0d8; } /* הצבע הנבחר עדיין מסומן */
