@@ -5485,8 +5485,10 @@
     else if (a === 'pdf') pickPdf('new');
   });
   $('#libClose').addEventListener('click', closeLibrary);
-  // לחיצה ארוכה על כפתור הספרייה: המחברות האחרונות, מעבר בנגיעה אחת (בלי לעבור דרך הספרייה)
-  attachPress($('#libBtn'), openLibrary, async (el) => {
+  $('#libBtn').addEventListener('click', openLibrary);
+  // כפתור "מחברות אחרונות" בסרגל: מעבר בנגיעה אחת (בלי לעבור דרך הספרייה)
+  $('#recentBtn').addEventListener('click', async (e) => {
+    const el = e.currentTarget;
     if (busy() || !curNb) return;
     const seen = new Set([curNb.id]), list = [];
     const add = (nb) => { if (nb && !seen.has(nb.id) && nbAlive(nb) && list.length < 4) { seen.add(nb.id); list.push(nb); } };
