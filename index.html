@@ -100,11 +100,10 @@
   </button>
 </div>
 <div id="menu" hidden>
-  <button class="msub-head" data-sub="paper">סוג דף<small id="paperName"></small></button>
-  <div class="msub" data-sub="paper" hidden>
-    <div class="paper-grid" id="paperGrid"></div>
-  </div>
-  <button class="msub-head" data-sub="page">העמוד</button>
+  <div class="menu-label">סוג דף</div>
+  <div class="paper-grid" id="paperGrid"></div>
+  <div class="menu-sep"></div>
+  <button class="msub-head" data-sub="page">העמוד הזה<small>גודל, מועדף, ניקוי</small></button>
   <div class="msub" data-sub="page" hidden>
     <button data-cmd="fav" id="favBtn">עמוד מועדף ★</button>
     <button data-cmd="grow" id="growBtn">דף שמתארך כשכותבים למטה</button>
@@ -113,7 +112,7 @@
     <button data-cmd="shrink" id="shrinkBtn">הסרת החלק הריק בסוף</button>
     <button data-cmd="clear">ניקוי הדף</button>
   </div>
-  <button class="msub-head" data-sub="add">הוספה</button>
+  <button class="msub-head" data-sub="add">הוספת תמונה או PDF</button>
   <div class="msub" data-sub="add" hidden>
     <button data-cmd="imgGal">תמונה מהגלריה</button>
     <button data-cmd="imgCam">צילום במצלמה</button>
@@ -130,22 +129,25 @@
   </div>
   <button class="msub-head" data-sub="view">תצוגה</button>
   <div class="msub" data-sub="view" hidden>
-    <button data-cmd="cont" id="contBtn">גלילה רציפה בין עמודים</button>
-    <button data-cmd="cross" id="crossBtn">כתיבה בין עמודים</button>
-    <button data-cmd="fit">התאמה לרוחב המסך</button>
+    <div class="menu-label">מסך</div>
     <button data-cmd="dark" id="darkBtn">מצב כהה</button>
-    <button data-cmd="full" id="fullBtn">מסך מלא</button>
-    <button data-cmd="view" id="viewBtn">צפייה בלבד</button>
+    <button data-cmd="fit">התאמה לרוחב המסך</button>
     <button data-cmd="hidebar">הסתרת הסרגל</button>
-    <button data-cmd="fast" id="fastBtn">כתיבה מהירה (ניסיוני)</button>
+    <button data-cmd="full" id="fullBtn">מסך מלא</button>
+    <div class="menu-label">מעבר בין עמודים</div>
+    <button data-cmd="cont" id="contBtn">גלילה רציפה</button>
+    <button data-cmd="cross" id="crossBtn">כתיבה שעוברת לעמוד הבא</button>
+    <div class="menu-label">כתיבה</div>
+    <button data-cmd="view" id="viewBtn">צפייה בלבד (בלי כתיבה)</button>
     <button data-cmd="finger" id="fingerBtn">ציור באצבע: אוטומטי</button>
+    <button data-cmd="fast" id="fastBtn">כתיבה מהירה</button>
   </div>
   <button class="msub-head" data-sub="save">ייצוא וגיבוי</button>
   <div class="msub" data-sub="save" hidden>
     <button data-cmd="pdfExport">ייצוא ל-PDF</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.47</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.48</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
