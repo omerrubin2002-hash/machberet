@@ -5178,6 +5178,7 @@
     const pg = curPg();
     if (!pg || !PAPER_TYPES.includes(t) || pg.type === t) return;
     pg.type = curType = t;
+    $('#paperName').textContent = PAPER_NAMES[t];
     saveRec('notebooks', curNb);
     if (!loading) pageDirty = true;
     invalidateCache(); render();
@@ -5208,7 +5209,8 @@
     if (d.fullscreenElement) d.exitFullscreen().catch(() => {});
     else d.documentElement.requestFullscreen().catch(() => {});
   }
-  if (!document.documentElement.requestFullscreen) $('#fullBtn').hidden = true;
+  // באפליקציה לאנדרואיד המסך כבר מלא תמיד
+  if (!document.documentElement.requestFullscreen || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) $('#fullBtn').hidden = true;
 
   // ----- ספרייה: תיקיות, מחברות, מועדפים, סל מחזור, הגדרות -----
   const COVERS = ['#3a56d4', '#1f8a70', '#d64545', '#e98b2a', '#8e4fd1', '#2c3e50', '#d4a017', '#e0558f', '#16a0a0', '#7f8c8d'];
@@ -7391,6 +7393,12 @@
   buildPaperTiles(paperGrid, () => curType, setPaper);
   function updateMenu() {
     paperGrid.querySelectorAll('[data-paper]').forEach((b) => b.classList.toggle('active', b.dataset.paper === curType));
+    $('#paperName').textContent = PAPER_NAMES[curType] || '';
+    // מוצג רק מה שרלוונטי עכשיו: גודל רגיל / הסרת ריק רק לדף שגדל, כתיבה בין עמודים רק בגלילה רציפה
+    const pg = curPg(), big = !!pg && (!!pg.inf || PAGE_W > PAGE_W0 || PAGE_H > baseH(pg));
+    $('#normalBtn').hidden = !big;
+    $('#shrinkBtn').hidden = !big;
+    $('#crossBtn').hidden = !settings.continuous;
     $('#darkBtn').classList.toggle('on', settings.dark);
     $('#growBtn').classList.toggle('on', !!(curPg() && curPg().grow));
     $('#infBtn').classList.toggle('on', !!(curPg() && curPg().inf));
