@@ -1026,9 +1026,12 @@
   function render() {
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (fastRaf) { cancelAnimationFrame(fastRaf); fastRaf = 0; }
-    inkStale();
     const t0 = performance.now();
     const ctx = mctx, s = view.s, ox = view.ox, oy = view.oy;
+    // השכבה המהירה מוצגת (אחרי הרמת העט): אם הדף לא זז (שרבוט, ביטול, מחיקה) היא מקבלת העתק של הציור החדש,
+    // בלי להסתיר אותה (ההסתרה מהבהבת בטאבלט). אם הדף זז (גלילה / זום) — מוסתרת
+    const inkCopy = inkShown() && !(live && live.fast) && rendered.s === s && rendered.ox === ox && rendered.oy === oy;
+    if (!inkCopy) inkStale();
     drawDesk(ctx, s);
     drawOthers(ctx, s, false);
     const vx0 = Math.max(0, -ox / s), vy0 = Math.max(0, -oy / s);
@@ -1045,6 +1048,12 @@
         ctx.fill(p);
         ctx.restore();
       }
+    }
+    if (inkCopy) {
+      if (inkHideRaf) { cancelAnimationFrame(inkHideRaf); inkHideRaf = 0; }
+      ictx.setTransform(1, 0, 0, 1, 0, 0);
+      ictx.globalAlpha = 1;
+      ictx.drawImage(mainC, 0, 0);
     }
     rendered = { s, ox, oy };
     fromCache = false;
