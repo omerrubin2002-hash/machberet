@@ -4470,6 +4470,7 @@
     paintSizes(sizeEls.shape, shapeSizeKind(), true);
     // תפריט המדגש
     pops.hl.querySelectorAll('[data-hmode]').forEach((b) => b.classList.toggle('active', b.dataset.hmode === settings.hl.mode));
+    $('#hlBand').style.stroke = settings.hl.color; // סמל המדגש בסרגל: פס בצבע המדגש הנוכחי
     // תפריט הצורות
     pops.shape.querySelectorAll('[data-shape]').forEach((b) => b.classList.toggle('active', b.dataset.shape === settings.shape.kind));
     $('#shapeSnap').checked = settings.shape.snap;
