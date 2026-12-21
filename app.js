@@ -45,7 +45,7 @@
 
   const $ = (s) => document.querySelector(s);
   const stage = $('#stage'), mainC = $('#main'), overC = $('#over');
-  let mctx, octx, inkC, ictx;
+  let mctx, octx, inkC, ictx, inkHideRaf = 0;
 
   let W = 0, H = 0, dpr = 1, stageLeft = 0, stageTop = 0;
   const view = { s: 1, ox: 0, oy: 0 };
@@ -1026,6 +1026,7 @@
   function render() {
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (fastRaf) { cancelAnimationFrame(fastRaf); fastRaf = 0; }
+    inkStale();
     const t0 = performance.now();
     const ctx = mctx, s = view.s, ox = view.ox, oy = view.oy;
     drawDesk(ctx, s);
@@ -1088,6 +1089,7 @@
   }
   function drawFromCache() {
     fastRaf = 0;
+    inkStale();
     if (!cacheValid) buildCache();
     const ctx = mctx, s = view.s;
     drawDesk(ctx, s);
@@ -1400,8 +1402,16 @@
     fillWorld(mctx, p, live);
     holdCheck(); // גם בלי שום תזוזה: לחיצה ארוכה בעט על צורה = עריכה
   }
+  function inkShown() { return !!ictx && inkC.style.visibility === 'visible'; }
+  // הקנבס הראשי מצויר מחדש: השכבה המהירה (שנשארה מוצגת אחרי הרמת העט) כבר לא מעודכנת → מוסתרת
+  function inkStale() {
+    if (!inkShown() || (live && live.fast)) return;
+    if (inkHideRaf) { cancelAnimationFrame(inkHideRaf); inkHideRaf = 0; }
+    inkC.style.visibility = 'hidden';
+  }
+  // ביציאה מהאפליקציה: מוסתרת (אם תוכן הקנבס הולך לאיבוד ברקע, לא תוצג שכבה ריקה / שחורה)
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !live) inkStale(); });
   // אחרי הרמת העט: השכבה המהירה מוסתרת רק אחרי 2 פריימים, כשהקנבס הראשי כבר מציג את הקו (בלי הבהוב)
-  let inkHideRaf = 0;
   function hideInkSoon() {
     if (!ictx) return;
     if (inkHideRaf) cancelAnimationFrame(inkHideRaf);
@@ -1427,6 +1437,7 @@
       overlayDirty = true; clearOverlay();
       if (crossPages(st)) return;
       fillWorld(mctx, (st.path = buildPath(st)), st);
+      if (inkShown()) fillWorld(ictx, st.path, st); // השכבה המהירה עוד מוצגת מהקו הקודם
       commit({ add: [st], remove: [] }, true);
       return;
     }
@@ -1457,7 +1468,9 @@
       for (let i = L.next; i < L.n - 1; i++) emitSegment(p, st.pts, st.n, i, st);
     }
     fillWorld(mctx, p, st);
-    if (L.fast) { fillWorld(ictx, p, st); hideInkSoon(); }
+    // השכבה המהירה נשארת מוצגת אחרי הרמת העט (התוכן שלה זהה לקנבס הראשי): הסתרה ברגע ההרמה גרמה להבהוב.
+    // היא מוסתרת בציור הבא של הדף (גלילה, ביטול, מחיקה...), שבו התמונה משתנה ממילא
+    if (L.fast) fillWorld(ictx, p, st);
     clearOverlay();
     if (isScribble(st)) {
       const hits = scribbleHits(st);
