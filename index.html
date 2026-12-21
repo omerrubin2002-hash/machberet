@@ -117,11 +117,12 @@
     <button data-cmd="shrink" id="shrinkBtn">הסרת החלק הריק בסוף</button>
     <button data-cmd="clear">ניקוי הדף</button>
   </div>
-  <button class="msub-head" data-sub="add">הוספת תמונה או PDF</button>
+  <button class="msub-head" data-sub="add">הוספת תמונה, PDF או מדבקה</button>
   <div class="msub" data-sub="add" hidden>
     <button data-cmd="imgGal">תמונה מהגלריה</button>
     <button data-cmd="imgCam">צילום במצלמה</button>
     <button data-cmd="imgPaste">תמונה מהלוח</button>
+    <button data-cmd="stk">מדבקות (קטעים שמורים)</button>
     <button data-cmd="pdfAdd">עמודים מקובץ PDF</button>
     <button data-cmd="pdfInk">כתב יד מה-PDF ← כתב שאפשר לערוך</button>
   </div>
@@ -151,7 +152,7 @@
     <button data-cmd="pdfExport">ייצוא ל-PDF</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.54</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 7.55</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -210,6 +211,12 @@
     <button data-shape="r45">45°</button>
     <button data-shape="r30">30°-60°</button>
   </div>
+  <div class="menu-label">לימוד</div>
+  <div class="seg">
+    <button data-shape="tape">סרט הסתרה</button>
+    <button id="tapeHide">הסתרת הכול</button>
+    <button id="tapeShow">גילוי הכול</button>
+  </div>
   <button id="triExact" class="wide">משולש בגודל מדויק…</button>
   <label class="toggle"><span>יישור (זווית ישרה, ריבוע, עיגול)</span><input type="checkbox" id="shapeSnap"></label>
   <label class="toggle"><span>צורה בהחזקת העט בסוף הקו</span><input type="checkbox" id="holdShape"></label>
@@ -238,6 +245,12 @@
   <div class="pp-head"><span id="ppTitle"></span><button id="ppTitles" class="pp-tbtn">הסתרת כותרות</button><button id="ppClose" aria-label="סגירה">✕</button></div>
   <div id="ppList"></div>
   <button id="ppAdd" class="pp-add">+ עמוד חדש</button>
+  <div id="ppBar" class="pp-bar" hidden>
+    <button id="ppSelDel" class="danger">מחיקה</button>
+    <button id="ppSelPdf">PDF</button>
+    <button id="ppSelAll">הכול</button>
+    <button id="ppSelEnd">סיום</button>
+  </div>
 </aside>
 <section id="library" hidden>
   <nav class="lib-side">
@@ -297,6 +310,13 @@
       <button id="recSelAll">בחירת הכול</button>
       <button id="recDlgClose">סגירה</button>
     </div>
+  </div>
+</div>
+<div id="stkDlg" hidden>
+  <div class="dlg-box">
+    <div class="dlg-title">מדבקות</div>
+    <div class="stk-list" id="stkList"></div>
+    <div class="dlg-btns"><button id="stkClose">סגירה</button></div>
   </div>
 </div>
 <div id="trDlg" hidden>
