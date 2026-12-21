@@ -45,7 +45,7 @@
 
   const $ = (s) => document.querySelector(s);
   const stage = $('#stage'), mainC = $('#main'), overC = $('#over');
-  let mctx, octx, inkC, ictx, inkHideRaf = 0;
+  let mctx, octx, inkC, ictx;
 
   let W = 0, H = 0, dpr = 1, stageLeft = 0, stageTop = 0;
   const view = { s: 1, ox: 0, oy: 0 };
@@ -1028,10 +1028,11 @@
     if (fastRaf) { cancelAnimationFrame(fastRaf); fastRaf = 0; }
     const t0 = performance.now();
     const ctx = mctx, s = view.s, ox = view.ox, oy = view.oy;
-    // השכבה המהירה מוצגת (אחרי הרמת העט): אם הדף לא זז (שרבוט, ביטול, מחיקה) היא מקבלת העתק של הציור החדש,
-    // בלי להסתיר אותה (ההסתרה מהבהבת בטאבלט). אם הדף זז (גלילה / זום) — מוסתרת
-    const inkCopy = inkShown() && !(live && live.fast) && rendered.s === s && rendered.ox === ox && rendered.oy === oy;
-    if (!inkCopy) inkStale();
+    // שכבת "כתיבה מהירה": הסתרה / הצגה שלה מהבהבת בטאבלט, ולכן היא מוצגת כמעט תמיד ומקבלת העתק של כל ציור
+    // רגוע של הדף (אחרי שרבוט, ביטול, הרמת העט...). מוסתרת רק בזמן תנועה (גלילה / זום / תנופה), שם זה לא מורגש,
+    // ומוצגת שוב בציור שבסוף התנועה — כך שבתחילת כתיבה היא כבר מוצגת ואין החלפה
+    const inkIdle = !!ictx && !(live && live.fast), moving = !!(gesture || inertia);
+    if (inkIdle && moving) inkStale();
     drawDesk(ctx, s);
     drawOthers(ctx, s, false);
     const vx0 = Math.max(0, -ox / s), vy0 = Math.max(0, -oy / s);
@@ -1049,11 +1050,11 @@
         ctx.restore();
       }
     }
-    if (inkCopy) {
-      if (inkHideRaf) { cancelAnimationFrame(inkHideRaf); inkHideRaf = 0; }
+    if (inkIdle && !moving) {
       ictx.setTransform(1, 0, 0, 1, 0, 0);
       ictx.globalAlpha = 1;
       ictx.drawImage(mainC, 0, 0);
+      inkC.style.visibility = 'visible';
     }
     rendered = { s, ox, oy };
     fromCache = false;
@@ -1400,7 +1401,6 @@
     startDot(p, live.pts, live.n, live);
     if (hl) { live.hlPath = p; liveDrawHL(); return; }
     if (ictx) { // כתיבה מהירה: השכבה המהירה מקבלת העתק של הדף ומוצגת מעליו
-      if (inkHideRaf) { cancelAnimationFrame(inkHideRaf); inkHideRaf = 0; }
       ictx.setTransform(1, 0, 0, 1, 0, 0);
       ictx.globalAlpha = 1;
       ictx.drawImage(mainC, 0, 0);
@@ -1415,23 +1415,10 @@
   // הקנבס הראשי מצויר מחדש: השכבה המהירה (שנשארה מוצגת אחרי הרמת העט) כבר לא מעודכנת → מוסתרת
   function inkStale() {
     if (!inkShown() || (live && live.fast)) return;
-    if (inkHideRaf) { cancelAnimationFrame(inkHideRaf); inkHideRaf = 0; }
     inkC.style.visibility = 'hidden';
   }
   // ביציאה מהאפליקציה: מוסתרת (אם תוכן הקנבס הולך לאיבוד ברקע, לא תוצג שכבה ריקה / שחורה)
   document.addEventListener('visibilitychange', () => { if (document.hidden && !live) inkStale(); });
-  // אחרי הרמת העט: השכבה המהירה מוסתרת רק אחרי 2 פריימים, כשהקנבס הראשי כבר מציג את הקו (בלי הבהוב)
-  function hideInkSoon() {
-    if (!ictx) return;
-    if (inkHideRaf) cancelAnimationFrame(inkHideRaf);
-    inkHideRaf = requestAnimationFrame(() => {
-      inkHideRaf = requestAnimationFrame(() => {
-        inkHideRaf = 0;
-        if (!live) inkC.style.visibility = 'hidden';
-      });
-    });
-  }
-
   function finishStroke() {
     const L = live;
     live = null;
@@ -1453,7 +1440,6 @@
     clearTimeout(holdTimer);
     if (L.shaped) { // העט הוחזק בסוף צורה: הקו המקורי נשמר (ביטול אחד מחזיר אותו), ומעליו הצורה הנקייה
       const orig = makeStroke({ id: newId(), page: curPage, type: L.type, color: L.color, size: L.size, t: L.t, pts: Float32Array.from(L.pts) });
-      if (L.fast) hideInkSoon();
       overlayDirty = true; clearOverlay();
       const st = shapeStroke(L.shaped, L), join = L.shaped.join, joined = join && strokes.includes(join) ? [join] : []; // ראש חץ ליד קו: הקו הישן הופך לחץ
       renderHide = null;
