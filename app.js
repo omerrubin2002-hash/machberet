@@ -97,7 +97,7 @@
         sizeIdx: s.text && validIdx(s.text.sizeIdx) ? s.text.sizeIdx : 1,
       },
       shape: {
-        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri', 'etri', 'r45', 'r30'].includes(s.shape.kind) ? s.shape.kind : 'line',
+        kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri', 'etri', 'r45', 'r30', 'tape'].includes(s.shape.kind) ? s.shape.kind : 'line',
         snap: !(s.shape && s.shape.snap === false),
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
@@ -126,6 +126,7 @@
       page: typeof s.page === 'string' ? s.page : '',
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
+      stkAt: +s.stkAt || 0, // שינוי אחרון במדבקות (כדי שייכנס לגיבוי האוטומטי)
       continuous: s.continuous === true,
       ai: (() => { // model ריק = המודל האוטומטי (auto), ואם אין = GEMINI_MODEL
         const a = s.ai && typeof s.ai === 'object' ? s.ai : {}, u = a.auto && typeof a.auto === 'object' ? a.auto : {};
@@ -230,6 +231,7 @@
       putImgRecs: (list) => run('images', 'readwrite', (s) => list.forEach((r) => s('images').put(r))),
       all: (store) => run(store, 'readonly', (s) => s(store).getAll()),
       putRec: (store, r) => run(store, 'readwrite', (s) => { s(store).put(r); }),
+      putRecs: (store, list) => run(store, 'readwrite', (s) => list.forEach((r) => s(store).put(r))), // הכול או כלום
       delRec: (store, key) => run(store, 'readwrite', (s) => { s(store).delete(key); }),
       getThumb: (page) => run('thumbs', 'readonly', (s) => s('thumbs').get(page)).then((r) => (r ? r.blob : null)),
       putThumb: (page, blob) => run('thumbs', 'readwrite', (s) => { s('thumbs').put({ page, blob }); }),
@@ -388,6 +390,7 @@
     return p;
   }
   function buildPath(st) {
+    if (st.type === 'tape') { const b = tapeBox(st), t = new Path2D(); t.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]); return t; }
     if (st.shape && st.shape.k !== 'ellipse') return buildShapePath(st);
     const p = new Path2D();
     startDot(p, st.pts, st.n, st);
@@ -726,11 +729,30 @@
   }
   function applyInk(ctx, st) {
     const c = shownColor(st.color);
-    if (st.type === 'hl') { ctx.globalAlpha = HL_ALPHA; ctx.fillStyle = c; }
+    if (st.type === 'tape') { ctx.globalAlpha = 0.55; ctx.fillStyle = c; } // בזמן הציור: רואים מה מכסים
+    else if (st.type === 'hl') { ctx.globalAlpha = HL_ALPHA; ctx.fillStyle = c; }
     else { ctx.globalAlpha = 1; ctx.fillStyle = st.type === 'pencil' ? pencilPattern(ctx, c) : c; }
   }
+  // סרט הסתרה (ללימוד): מלבן אטום שמסתיר את מה שמתחתיו. נשמר כמו כל קו (type 'tape'), כך שביטול, לאסו, גיבוי והעתקה עובדים.
+  // הקשה מגלה / מסתירה. מה שגלוי נשמר רק בזיכרון: בפתיחה הבאה של האפליקציה הכול שוב מוסתר.
+  const TAPE_COLOR = '#f2c14e', tapeOpen = new Set();
+  const tapeBox = (st) => (st.shape ? polyBox(st.shape.p) : st.bbox);
+  const inBox = (b, x, y) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+  const tapeShut = (st) => st.type === 'tape' && !tapeOpen.has(st.id);
   function drawInk(ctx, st) {
     if (!st.path) st.path = buildPath(st);
+    if (st.type === 'tape') {
+      const open = tapeOpen.has(st.id);
+      ctx.fillStyle = ctx.strokeStyle = shownColor(st.color);
+      ctx.globalAlpha = open ? 0.1 : 1;
+      ctx.fill(st.path);
+      if (open) { // גלוי: רק מסגרת מקווקוות, כדי לדעת איפה להקיש כדי להסתיר שוב
+        ctx.globalAlpha = 0.9; ctx.lineWidth = 1.5;
+        ctx.setLineDash([7, 5]); ctx.stroke(st.path); ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
     applyInk(ctx, st);
     ctx.fill(st.path);
   }
@@ -1591,7 +1613,7 @@
     }
     if (pts.length < 6) pts.push(pts[0] + 0.01, pts[1], 0.5);
     // צורה תמיד בעובי אחיד (כדורי), כמו קו של תוכנה, ולא בסגנון העט (נובע / מכחול / עיפרון). העובי = העובי של העט בלחץ רגיל
-    const hl = base.type === 'hl', type = hl ? 'hl' : 'felt';
+    const hl = base.type === 'hl' || base.type === 'tape', type = hl ? base.type : 'felt';
     const size = hl ? base.size : baseRadius({ type: base.type, size: base.size }, 0.5) / 0.45;
     const st = makeStroke({ id: newId(), page: curPage, type, color: base.color, size, t: base.t || Date.now(), pts: Float32Array.from(pts) });
     st.shape = { k: sh.k, p: sh.p.slice() };
@@ -1623,6 +1645,7 @@
     return Math.abs(w - h) < m * 0.12 ? [x0 + Math.sign(x - x0 || 1) * m, y0 + Math.sign(y - y0 || 1) * m] : [x, y];
   }
   function buildShape(k, x0, y0, x, y) {
+    if (k === 'tape') return { k: 'rect', p: [x0, y0, x, y] };
     if (k === 'line' || k === 'arrow') { [x, y] = snapEnd(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
     if (k === 'rect' || k === 'ellipse') { [x, y] = snapBox(x0, y0, x, y); return { k, p: [x0, y0, x, y] }; }
     if (k === 'rtri') return { k: 'tri', p: [x0, y0, x0, y, x, y] }; // ישר זווית: הזווית הישרה מתחת לנקודת ההתחלה
@@ -1766,7 +1789,7 @@
       const st = strokes[i];
       if (!st.shape) continue;
       if (hitStrokeSeg(st, x, y, x, y, R)) { best = st; break; } // על הקו
-      if (!lineOnly && st.shape.k !== 'line' && st.shape.k !== 'arrow' && st.shape.k !== 'pl') { // בתוך צורה סגורה: הקטנה ביותר
+      if ((!lineOnly || st.type === 'tape') && st.shape.k !== 'line' && st.shape.k !== 'arrow' && st.shape.k !== 'pl') { // בתוך צורה סגורה: הקטנה ביותר
         const poly = shapePoly(st.shape, st.size);
         if (ptInPoly(x, y, poly)) { const b = polyBox(poly), a = (b[2] - b[0]) * (b[3] - b[1]); if (a < area) { area = a; best = st; } }
       }
@@ -1790,10 +1813,11 @@
       : shapeStroke(moveHandle(E.st.shape, D.i, x, y), baseOf(E.st));
     drawShapeHandles();
   }
-  function endShapeHandle() {
+  function endShapeHandle(cancel) {
     const E = shapeEdit, D = E.drag;
     E.drag = null;
     renderHide = null;
+    if (!D.st2 && D.move && !cancel && E.st.type === 'tape') { shapeEdit = null; overlayDirty = true; clearOverlay(); flipTape(E.st); return; } // הקשה על סרט שהידיות שלו מוצגות
     if (D.st2) { commit({ add: [D.st2], remove: [E.st] }); E.st = D.st2; }
     render();
   }
@@ -1802,24 +1826,63 @@
     const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
     shapeLive = {
       pointerId: e.pointerId, x0: x, y0: y, kind: settings.shape.kind, st: null,
-      base: { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() },
+      base: settings.shape.kind === 'tape' ? { type: 'tape', color: TAPE_COLOR, size: 2 } : { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() },
     };
   }
   function moveShape(x, y) {
     const S = shapeLive, sh = buildShape(S.kind, S.x0, S.y0, x, y);
     S.st = shapeStroke(sh, S.base);
     const end = shapeHandles(sh), h = end[S.kind === 'line' || S.kind === 'arrow' || S.kind === 'tri' ? 1 : 2];
-    drawShapePreview(S.st, shapeLabel(sh), h[0], h[1], false);
+    drawShapePreview(S.st, S.kind === 'tape' ? '' : shapeLabel(sh), h[0], h[1], false);
   }
   function endShape() {
     const S = shapeLive;
     shapeLive = null;
     overlayDirty = true; clearOverlay();
     const b = S.st ? polyBox(S.st.shape.p) : [0, 0, 0, 0];
-    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 16) { editShapeAt(S.x0, S.y0); return; } // הקשה בלי גרירה: עריכת צורה קיימת
+    if (Math.max(b[2] - b[0], b[3] - b[1]) * view.s < 16) { if (S.kind !== 'tape' || !flipTape(tapeAt(strokes, S.x0, S.y0))) editShapeAt(S.x0, S.y0); return; } // הקשה בלי גרירה: עריכת צורה קיימת
     commit({ add: [S.st], remove: [] });
     shapeEdit = { st: S.st };
     render();
+  }
+
+  // ----- סרט הסתרה: הקשה באצבע (או בעט, כשהכלי הוא סרט הסתרה) מגלה / מסתירה -----
+  function tapeAt(list, x, y) {
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].type === 'tape' && inBox(tapeBox(list[i]), x, y)) return list[i];
+    return null;
+  }
+  function flipTape(st) {
+    if (!st) return false;
+    if (!tapeOpen.delete(st.id)) tapeOpen.add(st.id);
+    if (st.page === curPage) invalidateCache(); else freeOther(others.get(st.page));
+    requestRender();
+    return true;
+  }
+  function tapeTap(cx, cy) {
+    if (loading) return false;
+    const x = wx(cx), y = wy(cy);
+    if (contOn() && (y < 0 || y > PAGE_H)) { // גלילה רציפה: סרט בעמוד אחר שעל המסך
+      const o = stackPages().find((q) => y >= q.rel && y <= q.rel + q.h), info = o && others.get(o.pg.id);
+      return !!(info && info.strokes) && flipTape(tapeAt(info.strokes, x, y - o.rel));
+    }
+    return flipTape(tapeAt(strokes, x, y));
+  }
+  function tapesAll(open) {
+    pops.shape.hidden = true;
+    const list = strokes.filter((s) => s.type === 'tape');
+    if (!list.length) { toast('אין סרטי הסתרה בעמוד הזה'); return; }
+    for (const s of list) if (open) tapeOpen.add(s.id); else tapeOpen.delete(s.id);
+    invalidateCache(); requestRender();
+  }
+  // הסתרה של מה שנבחר בלאסו
+  function coverSelection() {
+    if (!sel || busy()) return;
+    const B = sel.items.map((s) => s.bbox), b = [Math.min(...B.map((q) => q[0])), Math.min(...B.map((q) => q[1])), Math.max(...B.map((q) => q[2])), Math.max(...B.map((q) => q[3]))];
+    const p = [Math.max(0, b[0] - 4), Math.max(0, b[1] - 4), Math.min(PAGE_W, b[2] + 4), Math.min(PAGE_H, b[3] + 4)];
+    clearSelection();
+    commit({ add: [shapeStroke({ k: 'rect', p }, { type: 'tape', color: TAPE_COLOR, size: 2 })], remove: [] });
+    render();
+    toast('הקשה באצבע על הסרט מגלה ומסתירה');
   }
 
   // ----- זיהוי צורה מכתב יד (רק אחרי החזקת העט, אחרת הקו נשאר בדיוק כמו שצויר) -----
@@ -1995,7 +2058,7 @@
     let best = null, bd = tol;
     for (let i = strokes.length - 1, seen = 0; i >= 0 && seen < 25; i--, seen++) {
       const st = strokes[i];
-      if (st.type === 'hl') continue;
+      if (!notHl(st)) continue;
       let ends = null;
       if (st.shape && st.shape.k === 'line') ends = [[st.shape.p[0], st.shape.p[1]], [st.shape.p[2], st.shape.p[3]]];
       else if (!st.shape && st.n >= 2) {
@@ -2272,10 +2335,16 @@
 
   function eraseSeg(x1, y1, x2, y2) {
     const R = eraseState.R / view.s, hits = [];
+    // סרט הסתרה סגור: המחק מוחק רק את הסרט, ולא את הכתב שמוסתר מתחתיו (עד סוף התנועה הזו). סרט גלוי: המחק עובד על הכתב
+    const done = eraseState.tapes || (eraseState.tapes = []);
+    const onTape = (st) => inBox(tapeBox(st), x1, y1) || inBox(tapeBox(st), x2, y2) || hitStrokeSeg(st, x1, y1, x2, y2, R);
+    const tapes = strokes.filter((st) => tapeShut(st) && onTape(st));
+    if (tapes.length) { tapes.forEach(eraseTrackRemoved); done.push(...tapes); removeStrokes(tapes); }
+    if (done.some(onTape)) return;
     // טקסט שהומר מכתב יד נמחק כולו כשהמחק עובר עליו (בשני המצבים). תמונות רגילות לא נמחקות במחק.
     const texts = images.filter((im) => im.ink && im.page === curPage && hitTextImg(im, x1, y1, x2, y2, R));
     if (texts.length) { texts.forEach(eraseTrackRemoved); removeStrokes(texts); } // (removeStrokes כבר מבקש ציור בפריים הבא)
-    for (const st of strokes) if (hitStrokeSeg(st, x1, y1, x2, y2, R)) hits.push(st);
+    for (const st of strokes) if (st.type !== 'tape' && hitStrokeSeg(st, x1, y1, x2, y2, R)) hits.push(st);
     if (!hits.length) return;
     if (settings.eraserMode === 'stroke') {
       hits.forEach(eraseTrackRemoved);
@@ -2411,8 +2480,13 @@
     const hull = convexHull(sc.pts, sc.n), sb = sc.bbox;
     const diag = Math.hypot(sb[2] - sb[0], sb[3] - sb[1]);
     const hits = [];
+    // שרבוט על סרט הסתרה סגור מוחק רק אותו; כתב שמוסתר מתחת לסרט לא נמחק בלי שרואים
+    const shut = strokes.filter(tapeShut), mx = (sb[0] + sb[2]) / 2, my = (sb[1] + sb[3]) / 2;
+    const top = shut.filter((st) => inBox(tapeBox(st), mx, my));
+    if (top.length) return top;
     for (const st of strokes) {
       const b = st.bbox;
+      if (st.type === 'tape' || shut.some((t) => inBox(tapeBox(t), (b[0] + b[2]) / 2, (b[1] + b[3]) / 2))) continue;
       if (b[2] < sb[0] || b[0] > sb[2] || b[3] < sb[1] || b[1] > sb[3]) continue;
       let inside = 0;
       for (let i = 0; i < st.n; i++) if (inConvex(hull, st.pts[i * 3], st.pts[i * 3 + 1])) inside++;
@@ -2471,6 +2545,11 @@
     for (const st of strokes) {
       const b = st.bbox;
       if (b[2] < pb[0] || b[0] > pb[2] || b[3] < pb[1] || b[1] > pb[3]) continue;
+      if (st.type === 'tape') { // סרט הסתרה: תמיד שלם (לפי המרכז, או כל נגיעה במצב "קו שלם")
+        const t = tapeBox(st);
+        if (inPoly(poly, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2) || (settings.lassoMode === 'whole' && crossesPoly(st, poly))) { items.push(st); whole.push(st); }
+        continue;
+      }
       const p = st.pts, n = st.n, ins = new Uint8Array(n);
       let cnt = 0;
       for (let i = 0; i < n; i++) if (inPoly(poly, p[i * 3], p[i * 3 + 1])) { ins[i] = 1; cnt++; }
@@ -2865,24 +2944,111 @@
 
   // העתקה והדבקה בלחיצה ארוכה באצבע: מעתיקים מהבחירה, ומדביקים במקום שבו לוחצים לחיצה ארוכה
   let clipboard = null;
-  function copyToClipboard() {
-    if (!sel) return;
+  function copyToClipboard() { if (sel) clipboard = selSnapshot(); }
+  function selSnapshot() {
     const b = polyBox(sel.poly);
-    clipboard = {
+    return {
       items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, shape: st.shape, pts: Float32Array.from(st.pts) })),
       poly: sel.poly.slice(), cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2,
     };
   }
-  function pasteAt(x, y) {
-    if (!clipboard || busy()) return;
+  function pasteAt(x, y, clip) {
+    const C = clip || clipboard;
+    if (!C || busy() || loading || viewOnly) return;
     clearSelection();
-    const T = { k: 1, tx: x - clipboard.cx, ty: y - clipboard.cy };
-    const copies = clipboard.items.map((st) => transformStroke(st, T));
-    sel = makeSel(copies, tPoly(clipboard.poly, T));
+    const T = { k: 1, tx: x - C.cx, ty: y - C.cy };
+    const copies = C.items.map((st) => transformStroke(st, T));
+    sel = makeSel(copies, tPoly(C.poly, T));
     commit({ add: copies, remove: [] });
     render();
     updateUI();
   }
+
+  // ----- מדבקות: בחירה מהלאסו שנשמרת עם שם, ומודבקת בכל מחברת -----
+  // במאגר files: { id: 'stk:…', name, t, poly, cx, cy, items: קווים / תמונות }. נכנסות לגיבוי המלא.
+  const stkDlg = $('#stkDlg'), stkList = $('#stkList');
+  let stkPos = null, stkTok = 0;
+  function stkChanged() { settings.stkAt = Date.now(); saveSettings(); }
+  async function loadStk() {
+    await saveChain;
+    const out = [];
+    for (const id of (await DB.fileIds()).map(String).filter((s) => s.startsWith('stk:'))) { const r = await DB.getFile(id); if (r) out.push(r); }
+    return out.sort((a, b) => b.t - a.t);
+  }
+  async function saveSticker() {
+    if (!sel || busy()) return;
+    const S = selSnapshot(); // לפני החלון: הבחירה יכולה להתבטל בינתיים
+    const name = await askName('שם המדבקה', 'מדבקה', 'שמירה');
+    if (!name) return;
+    // בלי זמן הכתיבה (t): הקשה על מדבקה לא תנגן הקלטה מהמחברת שממנה נלקחה
+    const items = S.items.map((k) => (k.img ? Object.assign(imgRec(k), { img: true, page: '' }) : { id: 0, type: k.type, color: k.color, size: k.size, shape: k.shape, pts: k.pts }));
+    try {
+      await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, items }));
+      stkChanged();
+      toast('המדבקה נשמרה · להדבקה: ⋮ ← הוספה ← מדבקות');
+    } catch (err) { console.error(err); info('המדבקה לא נשמרה. נסה שוב.'); }
+  }
+  async function stkThumb(s) {
+    const items = s.items.map((k) => (k.img ? makeImg(k) : makeStroke(k))), imgs = items.filter((k) => k.img), ink = items.filter((k) => !k.img);
+    await Promise.all(imgs.map(decodeImg));
+    const B = items.map((k) => k.bbox), x0 = Math.min(...B.map((q) => q[0])), y0 = Math.min(...B.map((q) => q[1]));
+    const w = Math.max(1, Math.max(...B.map((q) => q[2])) - x0), h = Math.max(1, Math.max(...B.map((q) => q[3])) - y0);
+    const c = document.createElement('canvas');
+    c.width = 260; c.height = 180;
+    const g = c.getContext('2d'), k = Math.min(240 / w, 160 / h, 3), wasDark = inkDark;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(k, 0, 0, k, (c.width - w * k) / 2 - x0 * k, (c.height - h * k) / 2 - y0 * k);
+    inkDark = false;
+    try { for (const im of imgs) drawImg(g, im); for (const st of ink) drawInk(g, st); } finally { inkDark = wasDark; }
+    return c;
+  }
+  // pos: איפה להדביק (לחיצה ארוכה בדף); בלי = באמצע מה שרואים
+  async function openStickers(pos) {
+    if (!curPage || viewOnly) return;
+    stkPos = pos || null;
+    stkDlg.hidden = false;
+    await renderStickers();
+  }
+  async function renderStickers() {
+    const tok = ++stkTok;
+    let list = [];
+    try { list = await loadStk(); } catch (err) { console.error(err); toast('לא הצלחתי לטעון את המדבקות. נסה שוב.'); }
+    if (tok !== stkTok) return;
+    stkList.textContent = '';
+    if (!list.length) { stkList.textContent = 'אין מדבקות עדיין. מסמנים משהו בלאסו, לחיצה ארוכה באצבע על הבחירה ← "שמירה כמדבקה".'; return; }
+    for (const s of list) {
+      const el = document.createElement('div'), b = document.createElement('button'), nm = document.createElement('span'), kb = document.createElement('button');
+      el.className = 'stk'; b.className = 'stk-pic'; nm.textContent = s.name;
+      kb.className = 'kebab'; kb.innerHTML = KEBAB; kb.setAttribute('aria-label', 'אפשרויות למדבקה');
+      b.setAttribute('aria-label', 'הדבקת ' + s.name);
+      b.addEventListener('click', () => {
+        stkDlg.hidden = true;
+        const mid = (lo, hi, v) => Math.max(lo, Math.min(hi, v));
+        const x = stkPos ? stkPos.x : mid(0, PAGE_W, (W / 2 - view.ox) / view.s), y = stkPos ? stkPos.y : mid(0, PAGE_H, (H / 2 - view.oy) / view.s);
+        pasteAt(x, y, s);
+      });
+      kb.addEventListener('click', () => stickerMenu(s));
+      el.append(b, nm, kb);
+      stkList.appendChild(el);
+      stkThumb(s).then((c) => b.appendChild(c)).catch((err) => console.error(err));
+    }
+  }
+  async function stickerMenu(s) {
+    const a = await dialog({ title: s.name, list: [{ label: 'שינוי שם', value: 'ren' }, { label: 'מחיקת המדבקה', value: 'del', danger: true }] });
+    if (a === 'ren') {
+      const n = await askName('שם המדבקה', s.name, 'שמירה');
+      if (!n) return;
+      s.name = n;
+      await persist(() => DB.putFile(s));
+    } else if (a === 'del') {
+      if (!await dialog({ title: 'למחוק את המדבקה "' + s.name + '"?\nמה שכבר הודבק במחברות נשאר. אי אפשר לשחזר את המדבקה.', ok: 'מחיקה', danger: true })) return;
+      await persist(() => DB.delFiles([s.id]));
+    } else return;
+    stkChanged();
+    renderStickers();
+  }
+  $('#stkClose').addEventListener('click', () => { stkDlg.hidden = true; });
+  stkDlg.addEventListener('pointerdown', (e) => { if (e.target === stkDlg) stkDlg.hidden = true; });
 
   const ctxMenu = $('#ctxMenu');
   // items: [[תווית, פעולה], ...]
@@ -2938,7 +3104,7 @@
         const items = clipboard ? [['הדבקה', () => pasteAt(x, y)]] : [];
         items.push(['תמונה מהגלריה', () => { imgAt = { x, y }; galFile.click(); }],
           ['מצלמה', () => { imgAt = { x, y }; camFile.click(); }],
-          ['תמונה מהלוח', () => { imgAt = { x, y }; pasteImage(); }]);
+          ['תמונה מהלוח', () => { imgAt = { x, y }; pasteImage(); }], ['מדבקה', () => openStickers({ x, y })]);
         showCtx(L.cx, L.cy, items);
       }
     }
@@ -2961,7 +3127,7 @@
     catch (err) { console.error(err); info('הצבע לא השתנה. נסה שוב.'); return; }
     if (sel !== S) return;
     const ink = S.items.filter((st) => !st.img), imgs = S.items.filter((st) => st.img && !typed.includes(st));
-    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && st.type !== 'hl' ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
+    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && notHl(st) ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
     const action = { add: S.keep.concat(changed, repl), remove: S.whole.filter((st) => !st.img).concat(S.remove, typed) };
     sel = makeSel(changed.concat(imgs, repl), S.poly);
     if (S.part && S.part.size) { sel.part = new Map(); typed.forEach((im, i) => { if (S.part.has(im)) sel.part.set(repl[i], S.part.get(im)); }); }
@@ -2975,16 +3141,16 @@
     else showCtx(cx, cy, settings.penColors.map((c) => ['', () => restyleSelection({ color: c }), c]));
   }
   function selMenuItems(cx, cy) {
-    const items = [['העתקה', copyToClipboard], ['שכפול', copySelection]];
+    const items = [['העתקה', copyToClipboard], ['שכפול', copySelection], ['שמירה כמדבקה', saveSticker], ['סרט הסתרה', coverSelection]];
     if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')]);
     if (sel && sel.items.some((st) => !st.img || isTyped(st))) items.push(['צבע', () => selStyleMenu(cx, cy, 'color')]);
-    if (sel && inkRec() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
+    if (sel && inkRec() && sel.items.some((st) => !st.img && notHl(st))) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
     if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
     if (sel && isTyped(sel.img)) items.push(['עריכת טקסט', () => editTyped(sel.img)]);
     else if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
     if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
     if (sel && scriptCfg()) items.push(['הסבר', explainSelection]);
-    if (sel && scriptCfg() && sel.items.some((st) => !st.img && st.type !== 'hl')) items.push(['מתמטיקה לטקסט', mathSelection]);
+    if (sel && scriptCfg() && sel.items.some((st) => !st.img && notHl(st))) items.push(['מתמטיקה לטקסט', mathSelection]);
     items.push(['מחיקה', deleteSelection]);
     return items;
   }
@@ -3121,7 +3287,7 @@
     try {
       withH(baseH(pg), () => drawBg(g, pg));
       for (const im of images) drawImg(g, im);
-      for (const st of strokes) drawInk(g, st);
+      for (const st of strokes) if (st.type !== 'tape') drawInk(g, st); // Gemini רואה גם את מה שמוסתר
     } finally { inkDark = wasDark; }
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', quality || 0.9));
     return blobB64(blob);
@@ -3166,7 +3332,7 @@
   let mathBusy = false;
   async function mathSelection() {
     if (!sel || !sel.poly || mathBusy || converting || busy()) return;
-    const S = sel, ink = S.items.filter((st) => !st.img && st.type !== 'hl');
+    const S = sel, ink = S.items.filter((st) => !st.img && notHl(st));
     if (!ink.length) return;
     mathBusy = true;
     toast('Gemini קורא את הכתב…');
@@ -3210,7 +3376,7 @@
     try {
       withH(baseH(pg), () => drawBg(g, pg));
       for (const im of d.images) drawImg(g, im);
-      for (const st of d.strokes) drawInk(g, st);
+      for (const st of d.strokes) if (st.type !== 'tape') drawInk(g, st);
     } finally { inkDark = wasDark; }
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', 0.7));
     return blobB64(blob);
@@ -3400,11 +3566,11 @@
     showCtx(cx, cy, [['עברית', () => convertSelection('he')], ['English', () => convertSelection('en')]]);
   }
   // המרה (כתב / נוסחה) לא כוללת מדגש: המדגש נשאר בדף כמו שהוא (קודם נמחק ולא חזר גם ב"חזרה לכתב")
-  const notHl = (st) => st.type !== 'hl';
+  const notHl = (st) => st.type !== 'hl' && st.type !== 'tape'; // (גם סרט הסתרה הוא לא כתב)
   async function convertSelection(lang) {
     if (!sel || busy() || converting) return;
     const P = inkRec(); if (!P) return;
-    const S = sel, ink = S.items.filter((st) => !st.img && st.type !== 'hl');
+    const S = sel, ink = S.items.filter((st) => !st.img && notHl(st));
     if (!ink.length) return;
     converting = true;
     try {
@@ -3813,7 +3979,7 @@
     clearLongPress();
     ctxMenu.hidden = true;
     if (selDrag && selDrag.touch) cancelSelDrag(); // אצבע שנייה: עוברים לזום/גלילה
-    if (shapeEdit && shapeEdit.drag && shapeEdit.drag.touch) endShapeHandle(); // אצבע שנייה בזמן גרירת ידית: הגרירה נגמרת
+    if (shapeEdit && shapeEdit.drag && shapeEdit.drag.touch) endShapeHandle(true); // אצבע שנייה בזמן גרירת ידית: הגרירה נגמרת
     const n = activeIds().length;
     if (n === 1 && shapeEdit && !shapeEdit.drag && !viewOnly) { // אצבע על ידית של צורה: גרירה משנה אותה
       const hi = shapeHandleHit(wx(e.clientX), wy(e.clientY));
@@ -3974,7 +4140,7 @@
       return;
     }
     // הקשה באצבע אחת על כתב שנכתב בזמן הקלטה: ניגון מהרגע שבו נכתב
-    if (T && !T.invalid && !T.moved && T.max === 1 && !g.pinched && !sel && performance.now() - T.start < TAP_MS) audioTap(t.x, t.y);
+    if (T && !T.invalid && !T.moved && T.max === 1 && !g.pinched && !sel && performance.now() - T.start < TAP_MS && !tapeTap(t.x, t.y)) audioTap(t.x, t.y);
     if (g.frozen) { followScroll(); requestRender(); return; }
     if (g.pull) {
       if (!sel && pullHintOn) { pullHintOn = false; overlayDirty = true; clearOverlay(); if (shapeEdit) drawShapeHandles(); laserRedraw(); }
@@ -4610,6 +4776,8 @@
     render(); updateUI();
     toast(shapeLabel(sh));
   });
+  $('#tapeHide').addEventListener('click', () => tapesAll(false));
+  $('#tapeShow').addEventListener('click', () => tapesAll(true));
   $('#shapeSnap').addEventListener('change', (e) => { settings.shape.snap = e.target.checked; saveSettings(); });
   $('#holdShape').addEventListener('change', (e) => { settings.holdShape = e.target.checked; saveSettings(); });
 
@@ -4823,6 +4991,7 @@
     down: 'M12 5v14 M6 13l6 6 6-6',
     pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h4',
     play: 'M8 5.5v13l10.5-6.5z',
+    check: 'M4 4h16v16H4z M8 12l3 3 5-6',
   };
   const popMenuEl = $('#popMenu');
   let popResolve = null;
@@ -5052,7 +5221,30 @@
   }
 
   // ----- רשימת העמודים (נפתחת מהסרגל) -----
-  let ppToken = 0;
+  let ppToken = 0, ppSel = null; // ppSel = מזהי העמודים שנבחרו (מצב בחירת כמה עמודים), או null
+  const ppPicked = () => curNb.pages.filter((p) => ppSel && ppSel.has(p.id));
+  function ppSelUI() { // רק הסימונים והכפתורים (בלי לבנות את הרשימה מחדש: הגלילה לא קופצת)
+    $('#ppBar').hidden = !ppSel;
+    $('#ppAdd').hidden = $('#ppTitles').hidden = !!ppSel;
+    pagesPanel.classList.toggle('picking', !!ppSel);
+    [...ppList.children].forEach((el) => el.classList.toggle('picked', !!ppSel && ppSel.has(el.dataset.pid)));
+    if (!ppSel) return;
+    const n = ppPicked().length;
+    $('#ppTitle').textContent = n === 1 ? 'עמוד אחד נבחר' : n + ' נבחרו';
+    $('#ppSelPdf').disabled = $('#ppSelDel').disabled = !n;
+    $('#ppSelAll').textContent = n === curNb.pages.length ? 'ניקוי' : 'הכול';
+  }
+  function setPicking(on) { ppSel = on; renderPagesPanel(); }
+  $('#ppSelEnd').addEventListener('click', () => setPicking(null));
+  $('#ppSelAll').addEventListener('click', () => { ppSel = new Set(ppPicked().length === curNb.pages.length ? [] : curNb.pages.map((p) => p.id)); ppSelUI(); });
+  $('#ppSelPdf').addEventListener('click', () => { const l = ppPicked(); if (l.length) exportPdf(l, curNb.name + '-' + l.length + '_עמודים'); });
+  $('#ppSelDel').addEventListener('click', async () => {
+    const l = ppPicked(), nb = curNb;
+    if (!l.length || !await dialog({ title: 'להעביר ' + (l.length === 1 ? 'עמוד אחד' : l.length + ' עמודים') + ' לסל המחזור?\nאפשר לשחזר מהסל.', ok: 'העברה לסל', danger: true })) return;
+    if (nb !== curNb) return;
+    ppSel = null;
+    trashPages(l);
+  });
   function renderPagesPanel() {
     if (!curNb) return;
     const tok = ++ppToken, jobs = [], titles = settings.ppTitles;
@@ -5066,6 +5258,7 @@
     curNb.pages.forEach((pg, i) => {
       const it = document.createElement('div');
       it.className = 'pp-item' + (pg.id === curPage ? ' cur' : '');
+      it.dataset.pid = pg.id;
       const th = document.createElement('div');
       th.className = 'pp-thumb';
       const img = document.createElement('img');
@@ -5096,21 +5289,25 @@
         t1.textContent = wide ? pg.title || '+ כותרת' : (i + 1) + (pg.title ? ' · ' + pg.title : '  + כותרת');
         tx.appendChild(t1);
         if (pg.note) { const t2 = document.createElement('span'); t2.className = 'pp-n'; t2.textContent = pg.note; tx.appendChild(t2); }
-        tx.addEventListener('click', (e) => { e.stopPropagation(); editPageTitle(pg); });
+        tx.addEventListener('click', (e) => { if (ppSel) return; e.stopPropagation(); editPageTitle(pg); });
         it.appendChild(tx);
       }
-      it.addEventListener('click', () => { if (pg.id !== curPage) openPage(curNb.id, pg.id); });
+      it.addEventListener('click', () => {
+        if (ppSel) { if (!ppSel.delete(pg.id)) ppSel.add(pg.id); ppSelUI(); return; }
+        if (pg.id !== curPage) openPage(curNb.id, pg.id);
+      });
       ppList.appendChild(it);
       if (pg.id === curPage) curEl = it;
     });
-    if (curEl) curEl.scrollIntoView({ block: 'nearest' });
+    ppSelUI();
+    if (curEl && !ppSel) curEl.scrollIntoView({ block: 'nearest' });
     fillThumbs(jobs, () => tok === ppToken && !pagesPanel.hidden);
   }
   $('#pagesBtn').addEventListener('click', (e) => {
     e.stopPropagation();
     const wasHidden = pagesPanel.hidden;
     closePops();
-    if (wasHidden && curNb) { pagesPanel.hidden = false; renderPagesPanel(); }
+    if (wasHidden && curNb) { ppSel = null; pagesPanel.hidden = false; renderPagesPanel(); }
   });
   $('#ppClose').addEventListener('click', () => { pagesPanel.hidden = true; });
   $('#ppTitles').addEventListener('click', () => { settings.ppTitles = !settings.ppTitles; saveSettings(); renderPagesPanel(); });
@@ -5159,6 +5356,8 @@
     if (i > 0) list.push({ label: 'הזזה למעלה', icon: 'up', value: 'up' });
     if (i < arr.length - 1) list.push({ label: 'הזזה למטה', icon: 'down', value: 'down' });
     list.push({ label: pg.fav ? 'הסרה מהמועדפים' : 'הוספה למועדפים', icon: 'star', value: 'fav' });
+    list.push({ label: 'שכפול העמוד', icon: 'copy', value: 'dup' }, { label: 'העברה למחברת אחרת', icon: 'move', value: 'move' }, { label: 'העתקה למחברת אחרת', icon: 'book', value: 'copyTo' });
+    if (arr.length > 1) list.push({ label: 'בחירת כמה עמודים', icon: 'check', value: 'pick' });
     list.push('-', { label: 'מחיקת העמוד', icon: 'del', value: 'del', danger: true });
     const a = await popMenu(anchor, list, 'עמוד ' + (i + 1));
     if (a === 'add') addPage(i + 1);
@@ -5168,25 +5367,70 @@
       [arr[i], arr[j]] = [arr[j], arr[i]];
       saveRec('notebooks', curNb);
       updatePageUI(); renderPagesPanel();
-    } else if (a === 'del') deletePage(pg);
+    } else if (a === 'dup') duplicatePage(pg);
+    else if (a === 'move' || a === 'copyTo') sendPage(pg, a === 'move');
+    else if (a === 'pick') { const top = ppList.scrollTop; setPicking(new Set([pg.id])); ppList.scrollTop = top; }
+    else if (a === 'del') trashPages([pg]);
   }
-  async function deletePage(pg) {
-    const nb = curNb;
-    if (!await dialog({ title: 'למחוק את עמוד ' + (nb.pages.indexOf(pg) + 1) + '?\nאי אפשר לשחזר אחרי מחיקה.', ok: 'מחיקה', danger: true })) return;
-    const i = nb.pages.indexOf(pg);
-    if (i < 0 || nb !== curNb) return;
-    const isCur = pg.id === curPage;
-    if (isCur) { flushLive(); clearSelection(); pageDirty = false; }
-    nb.pages.splice(i, 1);
-    if (!nb.pages.length) nb.pages.push({ id: uid(), type: pg.type });
-    saveRec('notebooks', nb);
-    persist(() => DB.delPages([pg.id]));
-    histories.delete(pg.id);
-    dropOther(pg.id);
-    setThumbUrl(pg.id, null);
-    if (isCur) { curPage = null; await openPage(nb.id, nb.pages[Math.min(i, nb.pages.length - 1)].id); }
+  // עמודים שנמחקו: nb.ptrash (בתוך המחברת שלהם, עם del = מתי, at = מאיזה מקום). הכתב נשאר במאגר עד מחיקה סופית מהסל
+  const allPages = (nb) => (nb.ptrash && nb.ptrash.length ? nb.pages.concat(nb.ptrash) : nb.pages);
+  // מוציא עמודים מהמחברת הפתוחה: לסל, או למחברת dest. שתי המחברות נשמרות בפעולה אחת, כך שעמוד לא יכול ללכת לאיבוד באמצע
+  async function takePages(list, dest) {
+    const nb = curNb, ids = new Set(list.map((p) => p.id)), isCur = ids.has(curPage);
+    if (isCur) { flushLive(); clearSelection(); saveCurThumb(); if (undoPid) saveUndoNow(); }
+    const first = nb.pages.findIndex((p) => ids.has(p.id)), now = Date.now();
+    if (first < 0) return;
+    if (dest) dest.pages.push(...list);
+    else {
+      for (const p of list) { p.del = now; p.at = nb.pages.indexOf(p); }
+      nb.ptrash = (nb.ptrash || []).concat(list);
+    }
+    for (let i = nb.pages.length - 1; i >= 0; i--) if (ids.has(nb.pages[i].id)) nb.pages.splice(i, 1);
+    if (!nb.pages.length) nb.pages.push({ id: uid(), type: list[0].type });
+    nb.updated = now;
+    if (dest) dest.updated = now;
+    persist(() => DB.putRecs('notebooks', dest ? [nb, dest] : [nb]));
+    for (const id of ids) dropOther(id);
+    if (isCur) { curPage = null; await openPage(nb.id, nb.pages[Math.min(first, nb.pages.length - 1)].id); }
+    else requestRender();
     updatePageUI();
     if (!pagesPanel.hidden) renderPagesPanel();
+  }
+  async function trashPages(list) {
+    await takePages(list);
+    toast(list.length === 1 ? 'העמוד הועבר לסל המחזור (בספרייה)' : list.length + ' עמודים הועברו לסל המחזור (בספרייה)');
+  }
+  async function duplicatePage(pg) {
+    const nb = curNb;
+    try {
+      flushLive();
+      const np = await copyPage(pg);
+      nb.pages.splice(nb.pages.indexOf(pg) + 1, 0, np);
+      nb.updated = Date.now();
+      await persist(() => DB.putRec('notebooks', nb));
+      toast('העמוד שוכפל');
+    } catch (err) { console.error(err); info('השכפול לא הצליח. אפשר לנסות שוב.'); return; }
+    if (nb !== curNb) return;
+    updatePageUI(); requestRender();
+    if (!pagesPanel.hidden) renderPagesPanel();
+  }
+  async function sendPage(pg, move) {
+    const nb = curNb, list = aliveNbs().filter((n) => n !== nb).sort(byUpdated)
+      .map((n) => ({ label: folderPath(n.parent).map((f) => f.name + ' › ').join('') + n.name, value: n.id }));
+    if (!list.length) { toast('אין עוד מחברות'); return; }
+    const id = await dialog({ title: (move ? 'העברת' : 'העתקת') + ' עמוד ' + (nb.pages.indexOf(pg) + 1) + ' אל', list });
+    const dest = id && lib.notebooks.get(id);
+    if (!dest || nb !== curNb || !nb.pages.includes(pg)) return;
+    if (move) await takePages([pg], dest);
+    else {
+      try {
+        flushLive();
+        dest.pages.push(await copyPage(pg));
+        dest.updated = Date.now();
+        await persist(() => DB.putRec('notebooks', dest));
+      } catch (err) { console.error(err); info('ההעתקה לא הצליחה. אפשר לנסות שוב.'); return; }
+    }
+    toast((move ? 'העמוד הועבר לסוף "' : 'העמוד הועתק לסוף "') + dest.name + '"' + (move && nb.recs && nb.recs.length ? ' (ההקלטות נשארו כאן)' : ''));
   }
 
   // ----- סוג דף, דף כהה, מסך מלא, צפייה בלבד, הסתרת הסרגל -----
@@ -5288,7 +5532,10 @@
   function trashItems() {
     const fs = [...lib.folders.values()].filter((f) => f.trashed && folderAlive(f.parent));
     const ns = [...lib.notebooks.values()].filter((n) => n.trashed && folderAlive(n.parent));
-    return { fs, ns, n: fs.length + ns.length };
+    const ps = []; // עמודים שנמחקו ממחברות שלא בסל
+    for (const nb of aliveNbs()) for (const pg of nb.ptrash || []) ps.push({ nb, pg });
+    ps.sort((a, b) => b.pg.del - a.pg.del);
+    return { fs, ns, ps, n: fs.length + ns.length + ps.length };
   }
   function dayText(t) {
     if (!t) return '';
@@ -5576,7 +5823,7 @@
   }
   function pageCard(g, nb, pg, name, meta, jobs, onTap, onMenu) {
     const el = document.createElement('div');
-    el.className = 'ncard' + (nb === curNb && !nb.trashed ? ' cur' : '');
+    el.className = 'ncard' + (nb === curNb && !nb.trashed && !pg.del ? ' cur' : '');
     const prev = document.createElement('div'), img = document.createElement('img'), bar = document.createElement('div');
     prev.className = 'prev'; bar.className = 'bar'; bar.style.background = coverOf(nb);
     img.alt = '';
@@ -5659,6 +5906,14 @@
         for (const n of tr.ns) {
           const pg = n.pages.find((p) => p.id === n.last) || n.pages[0];
           pageCard(g, n, pg, n.name, 'נמחק ' + dayText(n.trashed), jobs, (a) => trashMenu(n, 'notebooks', a), (a) => trashMenu(n, 'notebooks', a));
+        }
+      }
+      if (tr.ps.length) {
+        secTitle('עמודים');
+        const g = grid('nbs');
+        for (const { nb, pg } of tr.ps) {
+          const m = (a) => pageTrashMenu(nb, pg, a);
+          pageCard(g, nb, pg, pg.title || 'עמוד ' + (pg.at + 1), nb.name + ' · נמחק ' + dayText(pg.del), jobs, m, m);
         }
       }
     } else if (libView === 'settings') renderSettings();
@@ -5856,12 +6111,41 @@
       renderLibrary();
     }
   }
+  async function pageTrashMenu(nb, pg, anchor) {
+    const a = await popMenu(anchor, [
+      { label: 'שחזור', icon: 'restore', value: 'r' }, '-',
+      { label: 'מחיקה סופית', icon: 'del', value: 'd', danger: true }], pg.title || nb.name + ' · עמוד ' + (pg.at + 1));
+    if (!a || !(nb.ptrash || []).includes(pg)) return;
+    if (a === 'r') {
+      nb.ptrash = nb.ptrash.filter((p) => p !== pg);
+      nb.pages.splice(Math.min(pg.at, nb.pages.length), 0, pg);
+      delete pg.del; delete pg.at;
+      nb.updated = Date.now();
+      saveRec('notebooks', nb);
+      if (nb === curNb) { updatePageUI(); requestRender(); }
+      toast('העמוד חזר ל"' + nb.name + '"');
+    } else {
+      if (!await dialog({ title: 'למחוק את העמוד לצמיתות?\nאי אפשר לשחזר אחרי זה.', ok: 'מחיקה סופית', danger: true })) return;
+      await purgePages([{ nb, pg }]);
+    }
+    renderLibrary();
+  }
+  async function purgePages(list) {
+    if (!list.length) return;
+    const nbs = [...new Set(list.map((x) => x.nb))], ids = new Set(list.map((x) => x.pg.id));
+    for (const nb of nbs) { nb.ptrash = nb.ptrash.filter((p) => !ids.has(p.id)); nb.updated = Date.now(); }
+    await persist(() => DB.putRecs('notebooks', nbs));
+    persist(() => DB.delPages([...ids]));
+    for (const id of ids) { histories.delete(id); setThumbUrl(id, null); }
+    gcFiles();
+  }
   async function emptyTrash() {
     const tr = trashItems();
     if (!tr.n) return;
     if (!await dialog({ title: 'לרוקן את סל המחזור?\n' + (tr.n === 1 ? 'פריט אחד יימחק' : tr.n + ' פריטים יימחקו') + ' לצמיתות.', ok: 'ריקון הסל', danger: true })) return;
     for (const f of tr.fs) await purgeFolder(f);
     await purgeNotebooks(tr.ns.filter((n) => lib.notebooks.has(n.id)));
+    await purgePages(tr.ps);
     renderLibrary();
   }
   async function purgeFolder(f) {
@@ -5878,7 +6162,7 @@
     for (const nb of list) {
       lib.notebooks.delete(nb.id);
       persist(() => DB.delRec('notebooks', nb.id));
-      for (const p of nb.pages) pages.push(p.id);
+      for (const p of allPages(nb)) pages.push(p.id);
     }
     persist(() => DB.delPages(pages));
     for (const p of pages) { histories.delete(p); setThumbUrl(p, null); }
@@ -5891,12 +6175,12 @@
     persist(async () => {
       const all = await DB.fileIds(), used = new Set(pdfPin), pids = new Set(), recIds = new Set(pdfPin);
       for (const nb of lib.notebooks.values()) {
-        for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
+        for (const p of allPages(nb)) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
         for (const m of nb.recs || []) recIds.add(m.id);
       }
       const ids = all.filter((id) => {
         const s = String(id);
-        if (s.startsWith('outbox:')) return false;
+        if (s.startsWith('outbox:') || s.startsWith('stk:')) return false; // תיבת יציאה, מדבקות
         if (s.startsWith('undo:')) return !pids.has(s.slice(5)); // היסטוריית ביטול של עמוד שנמחק סופית
         if (s.startsWith('recpart:')) return false; // הקלטה באמצע (או שלא אוחדה): מטופל ב-recRecover
         if (s.startsWith('rec:')) return !recIds.has(s); // הקלטה של מחברת שנמחקה סופית
@@ -5908,27 +6192,28 @@
   }
 
   // ----- שכפול -----
+  async function copyPage(pg) { // עותק של עמוד עם כל התוכן (העמוד עצמו עוד לא שייך לאף מחברת)
+    const np = { id: uid(), type: pg.type };
+    if (pg.gs) np.gs = pg.gs;
+    if (pg.title) np.title = pg.title;
+    if (pg.note) np.note = pg.note;
+    if (pg.grow) np.grow = true;
+    if (pg.inf) np.inf = true;
+    if (pg.w) np.w = pg.w;
+    if (pg.h) np.h = pg.h;
+    if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
+    const src = await pageData(pg.id);
+    const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Float32Array.from(s.pts) }));
+    if (recs.length) await persist(() => DB.putStrokeRecs(recs));
+    const irecs = src.images.map((im) => Object.assign(imgRec(im), { id: newId(), page: np.id }));
+    if (irecs.length) await persist(() => DB.putImgRecs(irecs));
+    return np;
+  }
   async function copyNotebook(nb, parent, suffix) {
     flushLive();
     await saveChain;
     const now = Date.now(), pages = [];
-    for (const pg of nb.pages) {
-      const np = { id: uid(), type: pg.type };
-      if (pg.gs) np.gs = pg.gs;
-      if (pg.title) np.title = pg.title;
-      if (pg.note) np.note = pg.note;
-      if (pg.grow) np.grow = true;
-      if (pg.inf) np.inf = true;
-      if (pg.w) np.w = pg.w;
-      if (pg.h) np.h = pg.h;
-      if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
-      pages.push(np);
-      const src = await pageData(pg.id);
-      const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Float32Array.from(s.pts) }));
-      if (recs.length) await persist(() => DB.putStrokeRecs(recs));
-      const irecs = src.images.map((im) => Object.assign(imgRec(im), { id: newId(), page: np.id }));
-      if (irecs.length) await persist(() => DB.putImgRecs(irecs));
-    }
+    for (const pg of nb.pages) pages.push(await copyPage(pg));
     const copy = { id: uid(), name: (nb.name + suffix).slice(0, 90), parent, cover: nb.cover, created: now, updated: now, pages, last: pages[0].id };
     const recs = [];
     for (const m of nb.recs || []) { // הקלטות: עותק של הקול, אותם זמנים (כדי שהקשה על הכתב תנגן גם בעותק)
@@ -6034,7 +6319,7 @@
       let count = 0, icount = 0, fcount = 0;
       const fileIds = new Set();
       for (const nb of nbs) {
-        for (const pg of nb.pages) {
+        for (const pg of allPages(nb)) { // (גם עמודים שבסל)
           if (pg.bg) fileIds.add(pg.bg.file);
           for (const s of await DB.load(pg.id)) {
             parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Array.from(s.pts, r2) }));
@@ -6045,7 +6330,7 @@
       // תמונות וקובצי PDF: התוכן עצמו בתוך הקובץ (base64), כדי שהגיבוי יהיה שלם
       parts.push('],"images":[');
       for (const nb of nbs) {
-        for (const pg of nb.pages) {
+        for (const pg of allPages(nb)) {
           for (const r of await DB.loadImgs(pg.id)) {
             const o = imgRec(makeImg(r));
             delete o.blob;
@@ -6078,19 +6363,31 @@
           acount++;
         }
       }
+      // מדבקות: רק בגיבוי של הכול
+      parts.push('],"stickers":[');
+      let scount = 0;
+      for (const s of scope.nb || scope.folder ? [] : await loadStk()) {
+        const items = [];
+        for (const k of s.items) {
+          if (k.img) { const o = Object.assign({}, k, { data: await blobB64(k.blob) }); delete o.blob; items.push(o); }
+          else items.push(Object.assign({}, k, { pts: Array.from(k.pts, r2) }));
+        }
+        parts.push((scount ? ',' : '') + JSON.stringify(Object.assign({}, s, { items })));
+        scount++;
+      }
       parts.push(']}');
       const blob = new Blob(parts, { type: 'application/json' });
       // בדיקה: קוראים את הקובץ בחזרה ומוודאים שהכול שם
       const back = validateBackup(await parseBackupOffThread(blob));
       if (!back || back.nbs.length !== nbs.length || back.folders.length !== folders.length || back.recs.length !== count ||
-        back.imgs.length !== icount || back.files.length !== fcount || back.auds.length !== acount ||
-        back.nbs.some((n, i) => n.name !== nbs[i].name || n.pages.length !== nbs[i].pages.length)) throw new Error('verify');
+        back.imgs.length !== icount || back.files.length !== fcount || back.auds.length !== acount || back.stks.length !== scount ||
+        back.nbs.some((n, i) => n.name !== nbs[i].name || n.pages.length !== nbs[i].pages.length || (n.ptrash || []).length !== (nbs[i].ptrash || []).length)) throw new Error('verify');
       return { blob, name, refs };
     }
   }
 
   // ----- שחזור: קודם בודקים את כל הקובץ, ורק אז כותבים (בפעולה אחת) -----
-  const STROKE_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil', 'hl'];
+  const STROKE_TYPES = ['felt', 'fountain', 'fine', 'brush', 'pencil', 'hl', 'tape'];
   const str = (v, def) => (v === undefined || v === null ? def : String(v)).slice(0, 200);
   // בדיקת הגיבוי ב-Worker (ברקע): קריאת ה-JSON ופענוח כל ה-base64 של PDF ותמונות כבדים, ובמסך הראשי זה תוקע.
   // ה-Worker בודק שה-base64 תקין ומחזיר את הגיבוי בלי התוכן הכבד, וכאן רצה אותה בדיקת מבנה כמו קודם.
@@ -6127,13 +6424,68 @@
     return new Blob([u], { type });
   }
   const fin = (v) => typeof v === 'number' && isFinite(v);
+  // קריאת פריט אחד מהגיבוי: מחזיר רשומה נקייה, או null אם הוא פגום
+  function readImg(m) { // (base64 פגום: זורק שגיאה)
+    if (!m || !fin(m.id) || typeof m.page !== 'string' || typeof m.data !== 'string') return null;
+    const isNew = fin(m.cx); // חדש: מרכז + גודל + זווית; ישן: מלבן + סיבוב ברבעים
+    const nums = isNew ? [m.cx, m.cy, m.iw, m.ih] : [m.x, m.y, m.w, m.h];
+    if (!nums.every(fin) || !(nums[2] > 0 && nums[3] > 0)) return null;
+    const crop = Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(fin) ? m.crop : [0, 0, 1, 1];
+    const mime = typeof m.mime === 'string' ? m.mime : 'image/png';
+    const r = { id: m.id, page: m.page, blob: b64Blob(m.data, mime), mime, crop };
+    // טקסט מוקלד / כתב שהומר: הפרטים לעריכה ול"חזרה לכתב" (בלי זה, אחרי שחזור זו רק תמונה)
+    const k = m.ink;
+    if (k && typeof k === 'object' && typeof k.text === 'string' && Array.isArray(k.strokes) && k.box && typeof k.box === 'object' &&
+      (k.typed === undefined || (k.typed && typeof k.typed === 'object'))) r.ink = k;
+    if (isNew) Object.assign(r, { cx: m.cx, cy: m.cy, iw: m.iw, ih: m.ih, ang: fin(m.ang) ? m.ang : 0 });
+    else Object.assign(r, { x: m.x, y: m.y, w: m.w, h: m.h, rot: [0, 90, 180, 270].includes(m.rot) ? m.rot : 0 });
+    return imgRec(makeImg(r));
+  }
+  function readStroke(s) {
+    if (!s || typeof s.id !== 'number' || !isFinite(s.id) || typeof s.page !== 'string' || !Array.isArray(s.pts) ||
+      s.pts.length < 3 || s.pts.length % 3) return null;
+    for (const v of s.pts) if (typeof v !== 'number' || !isFinite(v)) return null;
+    const r = { id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) };
+    if (fin(s.t)) r.t = s.t;
+    if (validShape(s.shape)) r.shape = { k: s.shape.k, p: s.shape.p.slice() };
+    return r;
+  }
+  function readPage(p) {
+    if (!p || typeof p.id !== 'string' || !p.id) return null;
+    const np = { id: p.id, type: PAPER_TYPES.includes(p.type) ? p.type : 'grid' };
+    if (p.fav) np.fav = true;
+    if (typeof p.title === 'string' && p.title.trim()) np.title = p.title.trim().slice(0, 80);
+    if (typeof p.note === 'string' && p.note.trim()) np.note = p.note.trim().slice(0, 400);
+    if (p.grow) np.grow = true;
+    if (validGs(p.gs)) np.gs = +p.gs;
+    // עמוד PDF: הפניה לקובץ (שנמצא בגיבוי, או כבר כאן)
+    if (p.bg) {
+      const b = p.bg;
+      if (typeof b.file !== 'string' || !Number.isInteger(b.n) || b.n < 1 || !(b.h > 0) || !fin(b.h)) return null;
+      np.bg = { file: b.file, n: b.n, h: b.h };
+    }
+    if (+p.h > baseH(np)) np.h = +p.h;
+    if (!np.bg && p.inf) np.inf = true;
+    if (!np.bg && fin(+p.w) && +p.w > PAGE_W0 && +p.w < 1e6) np.w = +p.w;
+    return np;
+  }
   function validateBackup(data) {
     if (!data || data.app !== 'machberet' || !Array.isArray(data.notebooks) || !Array.isArray(data.strokes)) return null;
     if (data.folders !== undefined && !Array.isArray(data.folders)) return null;
     if ((data.images !== undefined && !Array.isArray(data.images)) || (data.files !== undefined && !Array.isArray(data.files))) return null;
     if (data.audio !== undefined && !Array.isArray(data.audio)) return null;
-    const folders = [], nbs = [], recs = [], pages = [], imgs = [], files = [], auds = [];
+    const folders = [], nbs = [], recs = [], pages = [], imgs = [], files = [], auds = [], stks = [];
     try {
+      for (const s of Array.isArray(data.stickers) ? data.stickers : []) {
+        if (!s || typeof s.id !== 'string' || !s.id.startsWith('stk:') || !Array.isArray(s.items) || !s.items.length ||
+          !Array.isArray(s.poly) || s.poly.length < 6 || s.poly.length % 2 || !s.poly.every(fin) || !fin(s.cx) || !fin(s.cy)) return null;
+        const items = s.items.map((k) => {
+          const r = k && (k.img ? readImg(k) : readStroke(Object.assign({ page: '' }, k)));
+          return r && k.img ? Object.assign(r, { img: true }) : r;
+        });
+        if (!items.every(Boolean)) return null;
+        stks.push({ id: s.id, name: str(s.name, 'מדבקה'), t: +s.t || 0, poly: s.poly, cx: s.cx, cy: s.cy, items });
+      }
       for (const a of data.audio || []) {
         if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:')) return null;
         const mime = typeof a.mime === 'string' ? a.mime : 'audio/webm';
@@ -6150,20 +6502,9 @@
         files.push({ id: f.id, name: str(f.name, ''), blob: b64Blob(f.data, typeof f.mime === 'string' ? f.mime : 'application/pdf') });
       }
       for (const m of data.images || []) {
-        if (!m || !fin(m.id) || typeof m.page !== 'string' || typeof m.data !== 'string') return null;
-        const isNew = fin(m.cx); // חדש: מרכז + גודל + זווית; ישן: מלבן + סיבוב ברבעים
-        const nums = isNew ? [m.cx, m.cy, m.iw, m.ih] : [m.x, m.y, m.w, m.h];
-        if (!nums.every(fin) || !(nums[2] > 0 && nums[3] > 0)) return null;
-        const crop = Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(fin) ? m.crop : [0, 0, 1, 1];
-        const mime = typeof m.mime === 'string' ? m.mime : 'image/png';
-        const r = { id: m.id, page: m.page, blob: b64Blob(m.data, mime), mime, crop };
-        // טקסט מוקלד / כתב שהומר: הפרטים לעריכה ול"חזרה לכתב" (בלי זה, אחרי שחזור זו רק תמונה)
-        const k = m.ink;
-        if (k && typeof k === 'object' && typeof k.text === 'string' && Array.isArray(k.strokes) && k.box && typeof k.box === 'object' &&
-          (k.typed === undefined || (k.typed && typeof k.typed === 'object'))) r.ink = k;
-        if (isNew) Object.assign(r, { cx: m.cx, cy: m.cy, iw: m.iw, ih: m.ih, ang: fin(m.ang) ? m.ang : 0 });
-        else Object.assign(r, { x: m.x, y: m.y, w: m.w, h: m.h, rot: [0, 90, 180, 270].includes(m.rot) ? m.rot : 0 });
-        imgs.push(imgRec(makeImg(r)));
+        const r = readImg(m);
+        if (!r) return null;
+        imgs.push(r);
       }
     } catch (e) { return null; } // base64 פגום
     for (const f of data.folders || []) {
@@ -6178,23 +6519,17 @@
       if (!nb || typeof nb.id !== 'string' || !nb.id || !Array.isArray(nb.pages) || !nb.pages.length) return null;
       const ps = [];
       for (const p of nb.pages) {
-        if (!p || typeof p.id !== 'string' || !p.id) return null;
-        const np = { id: p.id, type: PAPER_TYPES.includes(p.type) ? p.type : 'grid' };
-        if (p.fav) np.fav = true;
-        if (typeof p.title === 'string' && p.title.trim()) np.title = p.title.trim().slice(0, 80);
-        if (typeof p.note === 'string' && p.note.trim()) np.note = p.note.trim().slice(0, 400);
-        if (p.grow) np.grow = true;
-        if (validGs(p.gs)) np.gs = +p.gs;
-        // עמוד PDF: הפניה לקובץ (שנמצא בגיבוי, או כבר כאן)
-        if (p.bg) {
-          const b = p.bg;
-          if (typeof b.file !== 'string' || !Number.isInteger(b.n) || b.n < 1 || !(b.h > 0) || !fin(b.h)) return null;
-          np.bg = { file: b.file, n: b.n, h: b.h };
-        }
-        if (+p.h > baseH(np)) np.h = +p.h;
-        if (!np.bg && p.inf) np.inf = true;
-        if (!np.bg && fin(+p.w) && +p.w > PAGE_W0 && +p.w < 1e6) np.w = +p.w;
+        const np = readPage(p);
+        if (!np) return null;
         ps.push(np);
+        pages.push(p.id);
+      }
+      const pt = []; // עמודים שבסל
+      for (const p of Array.isArray(nb.ptrash) ? nb.ptrash : []) {
+        const np = readPage(p);
+        if (!np) return null;
+        np.del = +p.del || Date.now(); np.at = Math.max(0, +p.at || 0);
+        pt.push(np);
         pages.push(p.id);
       }
       const r = {
@@ -6202,6 +6537,7 @@
         created: +nb.created || Date.now(), updated: +nb.updated || Date.now(), pages: ps,
         last: typeof nb.last === 'string' ? nb.last : ps[0].id,
       };
+      if (pt.length) r.ptrash = pt;
       if (typeof nb.cover === 'string') r.cover = nb.cover;
       if (Array.isArray(nb.recs)) { // הקלטות: רק הפרטים (הקול עצמו ב-audio)
         const rs = nb.recs.filter((m) => m && typeof m.id === 'string' && m.id.startsWith('rec:') && fin(m.start) && fin(m.dur))
@@ -6245,15 +6581,11 @@
       nbs.push(r);
     }
     for (const s of data.strokes) {
-      if (!s || typeof s.id !== 'number' || !isFinite(s.id) || typeof s.page !== 'string' || !Array.isArray(s.pts) ||
-        s.pts.length < 3 || s.pts.length % 3) return null;
-      for (const v of s.pts) if (typeof v !== 'number' || !isFinite(v)) return null;
-      const r = { id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) };
-      if (fin(s.t)) r.t = s.t;
-      if (validShape(s.shape)) r.shape = { k: s.shape.k, p: s.shape.p.slice() };
+      const r = readStroke(s);
+      if (!r) return null;
       recs.push(r);
     }
-    return { folders, nbs, recs, pages, imgs, files, auds };
+    return { folders, nbs, recs, pages, imgs, files, auds, stks };
   }
   const restoreFile = $('#restoreFile');
   restoreFile.addEventListener('change', async () => {
@@ -6300,10 +6632,17 @@
     await saveChain;
     const known = new Set([...lib.folders.keys(), ...v.folders.map((f) => f.id)]);
     const fRecs = v.folders.map((f) => Object.assign({}, lib.folders.get(f.id) || {}, f, { parent: f.parent && known.has(f.parent) ? f.parent : '' }));
+    // עמוד שהועבר למחברת אחרת אחרי הגיבוי נשאר איפה שהוא עכשיו (אותו עמוד בשתי מחברות = מחיקה באחת מוחקת גם בשנייה)
+    const owner = new Map();
+    for (const n of lib.notebooks.values()) for (const p of allPages(n)) owner.set(p.id, n.id);
+    const has = (list, p) => list.some((q) => q.id === p.id);
     const nRecs = v.nbs.map((nb) => {
-      const old = lib.notebooks.get(nb.id);
-      const pages = nb.pages.concat(old ? old.pages.filter((p) => !nb.pages.some((q) => q.id === p.id)) : []);
-      const o = Object.assign({}, old || {}, nb, { pages, parent: nb.parent && known.has(nb.parent) ? nb.parent : '' });
+      const old = lib.notebooks.get(nb.id), here = (p) => !owner.has(p.id) || owner.get(p.id) === nb.id;
+      const mine = nb.pages.filter(here), pages = mine.concat(old ? old.pages.filter((p) => !has(mine, p)) : []);
+      if (!pages.length) pages.push({ id: uid(), type: 'grid' });
+      // סל העמודים: עמוד שחי בגיבוי או כאן לא נכנס לסל
+      const bt = (nb.ptrash || []).filter(here), ptrash = bt.concat((old && old.ptrash || []).filter((p) => !has(bt, p))).filter((p) => !has(pages, p));
+      const o = Object.assign({}, old || {}, nb, { pages, ptrash, parent: nb.parent && known.has(nb.parent) ? nb.parent : '' });
       // הקלטות: מה שבגיבוי + מה שהוקלט כאן ולא נמצא בגיבוי
       const oldRecs = old && old.recs || [];
       // תמלול/סיכום שנעשה כאן ולא נמצא בגיבוי: נשאר
@@ -6317,7 +6656,9 @@
     // קול של הקלטה שכבר קיים כאן (או שמוקלט עכשיו) לא מוחלף: הוא שלם לפחות כמו זה שבגיבוי
     const haveIds = await haveAudio();
     const auds = v.auds.filter((a) => a.blob && !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id)).map((a) => ({ id: a.id, name: '', blob: a.blob }));
-    await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds)); // הכול או כלום
+    const stks = v.stks.filter((s) => !haveIds.has(s.id)); // מדבקה שכבר קיימת כאן נשארת כמו שהיא
+    await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds, stks)); // הכול או כלום
+    if (stks.length) stkChanged();
     for (const f of v.files) dropPdf(f.id);
     for (const f of fRecs) { const o = lib.folders.get(f.id); if (o) Object.assign(o, f); else lib.folders.set(f.id, f); }
     for (const n of nRecs) { const o = lib.notebooks.get(n.id); if (o) Object.assign(o, n); else lib.notebooks.set(n.id, n); }
@@ -6608,9 +6949,9 @@
     for (const n of lib.notebooks.values()) { m = Math.max(m, n.updated || 0, n.trashed || 0); p += n.pages.length; }
     for (const f of lib.folders.values()) m = Math.max(m, f.trashed || 0, f.created || 0);
     // גם שמות, צבעים, מיקום בתיקיות, סדר העמודים ומועדפים (קודם שינוי כזה לא גרם לגיבוי עד הכתיבה הבאה)
-    const org = [...lib.notebooks.values()].map((n) => [n.id, n.name, n.parent, n.cover, n.pages.map((g) => g.id + g.type + (g.fav ? '*' : ''))].join())
+    const org = [...lib.notebooks.values()].map((n) => [n.id, n.name, n.parent, n.cover, n.pages.map((g) => g.id + g.type + (g.fav ? '*' : '')), (n.ptrash || []).map((g) => '-' + g.id)].join())
       .concat([...lib.folders.values()].map((f) => [f.id, f.name, f.parent, f.color, f.order].join()));
-    return [lib.notebooks.size, lib.folders.size, p, m, hashOf(org.join('|'))].join(':');
+    return [lib.notebooks.size, lib.folders.size, p, m, hashOf(org.join('|')), settings.stkAt].join(':');
   }
   // מכין גיבוי של הכול ושם אותו בתיבת היציאה (מחליף גיבוי קודם שעוד לא עלה)
   async function queueDrive() {
@@ -7391,7 +7732,7 @@
           page.drawPage(emb, { x: o[0], y: o[1], rotate: P.degrees(o[2]) });
         } else if (pg.bg) await pdfRasterBg(P, doc, page, pg, k, Hpt);
         for (const im of data.images) await pdfImage(P, doc, page, im, k, Hpt);
-        for (const st of data.strokes) pdfStroke(P, page, st, k, Hpt);
+        for (const st of data.strokes) if (st.type !== 'tape') pdfStroke(P, page, st, k, Hpt);
       }
       const bytes = await doc.save();
       // בדיקה: פותחים את הקובץ שנוצר ומוודאים שכל העמודים שם
@@ -7495,6 +7836,7 @@
     else if (cmd === 'imgGal') { imgAt = null; galFile.click(); }
     else if (cmd === 'imgCam') { imgAt = null; camFile.click(); }
     else if (cmd === 'imgPaste') { imgAt = null; pasteImage(); }
+    else if (cmd === 'stk') openStickers();
     else if (cmd === 'pdfAdd') pickPdf('append');
     else if (cmd === 'pdfInk') inkConvertNb();
     else if (cmd === 'pdfExport') exportPdfMenu();
