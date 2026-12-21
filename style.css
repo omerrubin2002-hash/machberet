@@ -441,6 +441,32 @@ body.nobar #pagesPanel { top: 0; }
 }
 .kebab svg { width: 18px; height: 18px; fill: currentColor; stroke: none; }
 .pp-add { width: auto; height: 46px; margin: 8px 12px 12px; font: inherit; font-size: 15px; background: #1e4fd8; color: #fff; }
+.pp-add[hidden], .pp-head .pp-tbtn[hidden], .pp-bar[hidden] { display: none; }
+/* בחירת כמה עמודים */
+.pp-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 12px 12px; }
+.pp-bar button { width: auto; height: 42px; font: inherit; font-size: 15px; background: #efede8; border-radius: 10px; }
+.pp-bar button.danger { color: #b3261e; }
+.pp-bar button:disabled { opacity: 0.4; }
+#pagesPanel.picking .kebab, #pagesPanel.picking .pp-star { display: none; }
+#pagesPanel.picking .pp-thumb::after {
+  content: ""; position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95); box-shadow: 0 0 0 2px #8a8a8a; color: #fff; font-size: 18px; line-height: 28px; text-align: center;
+}
+#pagesPanel.picking .picked .pp-thumb::after { content: "✓"; background: #1e4fd8; box-shadow: none; }
+#pagesPanel.picking .picked img { box-shadow: 0 0 0 3px #1e4fd8; }
+body.dark .pp-bar button { background: #34363d; color: var(--ink); }
+body.dark .pp-bar button.danger { color: #ff8a80; }
+/* מדבקות */
+#stkDlg {
+  position: fixed; inset: 0; z-index: 49; background: rgba(0, 0, 0, 0.35);
+  display: grid; place-items: center; padding: 16px;
+}
+#stkDlg[hidden] { display: none; }
+#stkDlg .dlg-box { width: min(560px, 100%); }
+.stk-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; overflow-y: auto; line-height: 1.5; }
+.stk { position: relative; text-align: center; font-size: 14px; overflow-wrap: anywhere; }
+.stk-pic { width: 100%; height: auto; aspect-ratio: 260 / 180; padding: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: block; }
+.stk-pic canvas { width: 100%; height: 100%; display: block; }
 
 /* ===== ספרייה ===== */
 #library {
