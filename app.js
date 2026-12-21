@@ -146,7 +146,7 @@
     };
   })();
   // הדף מצויר בקנבס רגיל (גלילה חלקה). במצב "כתיבה מהירה" יש קנבס אטום נוסף בהשהיה נמוכה (#ink):
-  // כשהעט נוגע הוא מקבל העתק של הדף ומוצג מעליו, הקו מצויר עליו, ובהרמת העט הוא מוסתר.
+  // הוא מוצג כמעט תמיד מעל הדף עם העתק שלו (ראה render), והקו מצויר על שניהם.
   // (קודם כל הדף היה בהשהיה נמוכה וזה האט את הגלילה; ושכבה שקופה בהשהיה נמוכה מוצגת שחורה בטאבלט.)
   mctx = mainC.getContext('2d', { alpha: false });
   octx = overC.getContext('2d');
@@ -212,13 +212,15 @@
         t.onabort = () => rej(t.error);
       });
     }
-    const rec = (k) => ({ id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape });
     const store = (k) => (k.img ? 'images' : 'strokes');
+    const putAll = (s, list) => list.forEach((k) => s(store(k)).put(k.img ? imgRec(k) : strokeRec(k)));
+    const delAll = (s, list) => list.forEach((k) => s(store(k)).delete(k.id));
     return {
       load: (page) => run('strokes', 'readonly', (s) => s('strokes').index('page').getAll(page)),
       loadImgs: (page) => run('images', 'readonly', (s) => s('images').index('page').getAll(page)),
-      put: (list) => run(['strokes', 'images'], 'readwrite', (s) => list.forEach((k) => s(store(k)).put(k.img ? imgRec(k) : rec(k)))),
-      del: (list) => run(['strokes', 'images'], 'readwrite', (s) => list.forEach((k) => s(store(k)).delete(k.id))),
+      put: (list) => run(['strokes', 'images'], 'readwrite', (s) => putAll(s, list)),
+      del: (list) => run(['strokes', 'images'], 'readwrite', (s) => delAll(s, list)),
+      swap: (del, put) => run(['strokes', 'images'], 'readwrite', (s) => { delAll(s, del); putAll(s, put); }), // הכול או כלום
       getFile: (id) => run('files', 'readonly', (s) => s('files').get(id)),
       putFile: (r) => run('files', 'readwrite', (s) => { s('files').put(r); }),
       fileIds: () => run('files', 'readonly', (s) => s('files').getAllKeys()),
@@ -257,7 +259,8 @@
 
   let saveChain = Promise.resolve();
   function persist(fn) {
-    const p = saveChain.then(fn);
+    // כישלון רגעי (המאגר נסגר ברקע, המערכת עמוסה): ניסיון אחד נוסף באותו מקום בתור. קודם הקו נשאר רק בזיכרון
+    const p = saveChain.then(fn).catch((err) => { console.error(err); return new Promise((r) => setTimeout(r, 400)).then(fn); });
     saveChain = p.then(
       () => { if ($('#status').textContent.startsWith('⚠ השמירה')) setStatus(''); },
       (err) => { console.error(err); setStatus('⚠ השמירה נכשלה'); }
@@ -444,6 +447,7 @@
     im.bbox = polyBox(im.corners);
     return im;
   }
+  function strokeRec(k) { return { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape }; }
   function imgRec(k) { return { id: k.id, page: k.page, blob: k.blob, mime: k.mime, cx: k.cx, cy: k.cy, iw: k.iw, ih: k.ih, ang: k.ang, crop: k.crop, ink: k.ink }; }
   // נקודה במערכת של התמונה (ממרכזה, לפני סיבוב) <-> נקודה בדף
   function imgWorld(im, lx, ly) {
@@ -480,7 +484,6 @@
     ctx.drawImage(b, sx, sy, sw, sh, -im.iw / 2, -im.ih / 2, im.iw, im.ih);
     ctx.restore();
   }
-  function drawItem(ctx, it) { if (it.img) drawImg(ctx, it); else drawInk(ctx, it); }
 
   // ===================== רקע PDF (עמוד מיובא) =====================
   // העמוד שומר רק הפניה: { file, n (מספר עמוד), h (גובה ביחידות דף) }. הציור נעשה ב-pdf.js לתמונה
@@ -1031,8 +1034,9 @@
     // שכבת "כתיבה מהירה": הסתרה / הצגה שלה מהבהבת בטאבלט, ולכן היא מוצגת כמעט תמיד ומקבלת העתק של כל ציור
     // רגוע של הדף (אחרי שרבוט, ביטול, הרמת העט...). מוסתרת רק בזמן תנועה (גלילה / זום / תנופה), שם זה לא מורגש,
     // ומוצגת שוב בציור שבסוף התנועה — כך שבתחילת כתיבה היא כבר מוצגת ואין החלפה
-    const inkIdle = !!ictx && !(live && live.fast), moving = !!(gesture || inertia);
-    if (inkIdle && moving) inkStale();
+    // גם באמצע קו: אם הדף צויר מחדש (רקע PDF / תמונה שסיימו להיטען), השכבה מתעדכנת ולא נשארת עם הדף הישן
+    const moving = !!(gesture || inertia);
+    if (moving) inkStale();
     drawDesk(ctx, s);
     drawOthers(ctx, s, false);
     const vx0 = Math.max(0, -ox / s), vy0 = Math.max(0, -oy / s);
@@ -1050,7 +1054,7 @@
         ctx.restore();
       }
     }
-    if (inkIdle && !moving) {
+    if (ictx && !moving) {
       ictx.setTransform(1, 0, 0, 1, 0, 0);
       ictx.globalAlpha = 1;
       ictx.drawImage(mainC, 0, 0);
@@ -1210,7 +1214,7 @@
     return lo === strokes.length - 1;
   }
   // רשימות פעולה מכילות גם קווים וגם תמונות (it.img); תמונות נשמרות בנפרד ומצוירות מתחת לכתב
-  function addStrokes(list, noRender) {
+  function addStrokes(list, noRender, noSave) {
     if (!list.length) return;
     pageDirty = true;
     for (const st of list) {
@@ -1222,18 +1226,25 @@
       } else if (insertSorted(st)) cacheAdd(st);
       else invalidateCache();
     }
-    persist(() => DB.put(list));
+    if (!noSave) persist(() => DB.put(list));
     if (!noRender) requestRender();
   }
-  function removeStrokes(list) {
+  function removeStrokes(list, noSave) {
     if (!list.length) return;
     pageDirty = true;
     const ids = new Set(list.map((s) => s.id));
     strokes = strokes.filter((s) => !ids.has(s.id));
     if (list.some((s) => s.img)) images = images.filter((s) => !ids.has(s.id));
     invalidateCache();
-    persist(() => DB.del(list));
+    if (!noSave) persist(() => DB.del(list));
     requestRender();
+  }
+  // החלפה (הזזה, צבע, צורה, מחיקת שטח): המחיקה וההוספה נשמרות בפעולה אחת. קודם היו שתיים, ואם האפליקציה
+  // נסגרה ביניהן הכתב הישן כבר נמחק והחדש עוד לא נשמר
+  function swapStrokes(rem, add, noRender) {
+    if (!rem.length && !add.length) return;
+    removeStrokes(rem, true); addStrokes(add, noRender, true);
+    persist(() => DB.swap(rem, add));
   }
   function pushAction(a) {
     undoStack.push(a);
@@ -1245,8 +1256,7 @@
   // ----- ביטול/שחזור נשמרים גם אחרי יציאה מהעמוד או מהאפליקציה (לכל עמוד, 50 הפעולות האחרונות) -----
   // נשמר במאגר files בשם 'undo:<עמוד>'. נמחק כשהעמוד נמחק סופית (gcFiles).
   const UNDO_KEEP = 50;
-  const undoItem = (k) => (k.img ? Object.assign(imgRec(k), { img: true })
-    : { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape });
+  const undoItem = (k) => (k.img ? Object.assign(imgRec(k), { img: true }) : strokeRec(k));
   const undoBack = (r) => (r.img ? makeImg(r) : makeStroke(r));
   let undoTimer = 0, undoPid = null;
   function saveUndoSoon() {
@@ -1254,7 +1264,7 @@
     if (undoPid && undoPid !== curPage) saveUndoNow();
     undoPid = curPage;
     clearTimeout(undoTimer);
-    undoTimer = setTimeout(saveUndoNow, 1500);
+    undoTimer = setTimeout(() => { if (live || penIsDown) saveUndoSoon(); else saveUndoNow(); }, 1500); // לא באמצע קו (עד 50 פעולות: כבד)
   }
   function saveUndoNow() {
     clearTimeout(undoTimer); undoTimer = 0;
@@ -1289,8 +1299,7 @@
     return h;
   }
   function commit(a, alreadyDrawn) {
-    removeStrokes(a.remove);
-    addStrokes(a.add, alreadyDrawn);
+    swapStrokes(a.remove, a.add, alreadyDrawn);
     pushAction(a);
     maybeGrow(a.add);
   }
@@ -1299,7 +1308,7 @@
     if (busy() || viewOnly || loading) return;
     const a = undoStack.pop(); if (!a) return;
     clearSelection();
-    removeStrokes(a.add); addStrokes(a.remove);
+    swapStrokes(a.add, a.remove);
     if (a.other) otherDel(a.other); // חלקים של אותו קו בעמוד שכן
     redoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
@@ -1307,7 +1316,7 @@
     if (busy() || viewOnly || loading) return;
     const a = redoStack.pop(); if (!a) return;
     clearSelection();
-    removeStrokes(a.remove); addStrokes(a.add);
+    swapStrokes(a.remove, a.add);
     if (a.other) otherAdd(a.other);
     undoStack.push(a); updateUndoUI(); saveUndoSoon();
   }
@@ -1417,8 +1426,6 @@
     if (!inkShown() || (live && live.fast)) return;
     inkC.style.visibility = 'hidden';
   }
-  // ביציאה מהאפליקציה: מוסתרת (אם תוכן הקנבס הולך לאיבוד ברקע, לא תוצג שכבה ריקה / שחורה)
-  document.addEventListener('visibilitychange', () => { if (document.hidden && !live) inkStale(); });
   function finishStroke() {
     const L = live;
     live = null;
@@ -1446,8 +1453,7 @@
       // שתי פעולות ביטול כמו קודם (הוספת הקו המקורי, ואז החלפתו בצורה), אבל הקו המקורי לא נכתב למאגר ולא לתמונת
       // העמוד: נשמרת רק הצורה (פעם אחת במקום שלוש, ובלי לצייר את כל העמוד מחדש)
       pushAction({ add: [orig], remove: [] });
-      removeStrokes(joined);
-      addStrokes([st]);
+      swapStrokes(joined, [st]);
       pushAction({ add: [st], remove: [orig].concat(joined) });
       maybeGrow([st]);
 
@@ -1524,7 +1530,9 @@
     for (const s2 of list) {
       const info = others.get(s2.page);
       if (info && info.strokes) { info.strokes.push(s2); info.strokes.sort((a, b) => a.id - b.id); freeOther(info); }
+      else if (info) others.delete(s2.page); // עוד נטען: טוענים שוב, אחרי השמירה (אחרת הקו לא מוצג עד הכניסה הבאה)
     }
+    staleThumbs(list);
     if (curNb) { curNb.updated = Date.now(); saveRec('notebooks', curNb); }
     requestRender();
   }
@@ -1534,8 +1542,16 @@
     for (const s2 of list) {
       const info = others.get(s2.page);
       if (info && info.strokes) { info.strokes = info.strokes.filter((s) => !ids.has(s.id)); freeOther(info); }
+      else if (info) others.delete(s2.page);
     }
+    staleThumbs(list);
     requestRender();
+  }
+  // התמונה המוקטנת של עמוד שהשתנה בלי שנפתח: נמחקת, ונבנית מחדש כשמציגים אותה
+  function staleThumbs(list) {
+    const pages = [...new Set(list.map((s) => s.page))];
+    for (const p of pages) setThumbUrl(p, null);
+    persist(() => DB.delThumbs(pages));
   }
 
   // ===================== צורות (כלי צורות + החזקת העט בסוף צורה) =====================
@@ -2273,9 +2289,8 @@
     }
     if (!gone.length) return;
     gone.forEach(eraseTrackRemoved);
-    removeStrokes(gone);
     for (const pc of pieces) eraseState.added.set(pc.id, pc);
-    addStrokes(pieces, true);
+    swapStrokes(gone, pieces, true);
   }
 
   function hitTextImg(im, x1, y1, x2, y2, R) {
@@ -2911,6 +2926,7 @@
       const x = wx(L.cx), y = wy(L.cy), im = imageAt(x, y);
       if (!im && (x < 0 || x > PAGE_W || y < 0 || y > PAGE_H)) return; // מחוץ לדף
       gesture = null; tap = null;
+      requestRender(); // אם הלחיצה עצרה תנופה: הדף חוזר להיות חד
       t.ignored = true;
       if (shapeAt(x, y, true)) { clearSelection(); editShapeAt(x, y, true); shapeHint(); return; } // לחיצה ארוכה על צורה: ידיות
       if (im) { // לחיצה ארוכה על תמונה: בוחרת רק את התמונה (בלי הכתב שעליה), ותפריט
@@ -3050,18 +3066,7 @@
     }
   }
   async function gemini1(req, ms, model) {
-    const s = scriptCfg();
-    if (!s) throw aiErr('noscript');
-    if (!navigator.onLine) throw aiErr('offline');
-    let r;
-    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms || 150000);
-    try {
-      r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: s.key, op: 'gemini', model, req }), cache: 'no-store', redirect: 'follow', signal: ac.signal });
-    } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
-    if (!r.ok) throw aiErr('net', 'script ' + r.status);
-    let j = null;
-    try { j = await r.json(); } catch (e) { /* דף HTML = הסקריפט לא מאושר */ }
-    if (!j) throw aiErr('script');
+    const j = await scriptPost({ op: 'gemini', model, req }, ms);
     if (j.error) {
       console.error('gemini', j);
       const st = +j.status || 0;
@@ -3120,12 +3125,6 @@
     } finally { inkDark = wasDark; }
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/jpeg', quality || 0.9));
     return blobB64(blob);
-  }
-  async function blobB64(blob) {
-    const bin = new Uint8Array(await blob.arrayBuffer());
-    const out = [];
-    for (let i = 0; i < bin.length; i += 0x8000) out.push(String.fromCharCode.apply(null, bin.subarray(i, i + 0x8000)));
-    return btoa(out.join(''));
   }
   const EXPLAIN_PROMPT = 'זו תמונה מתוך מחברת של סטודנט: כתב יד שלו ו/או שקופית מהרצאה. ' +
     'הסבר בעברית, בצורה ברורה וקצרה, מה מופיע כאן ומה המשמעות שלו. ' +
@@ -3806,6 +3805,7 @@
     const now = performance.now();
     if (fingerPid !== null && !(Math.max(e.width || 0, e.height || 0) > PALM_SIZE)) fingerToTouch();
     const penBusy = live || eraseState || lassoLive || (selDrag && !selDrag.touch);
+    if (penIsDown && !busy() && now - lastPenAt > 2000) penIsDown = false; // הרמת העט הלכה לאיבוד: לא לחסום את הגלילה
     const palm = penIsDown || penBusy || now - lastPenAt < PALM_MS ||
       Math.max(e.width || 0, e.height || 0) > PALM_SIZE;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, ignored: !!palm });
@@ -3943,12 +3943,13 @@
   }
   function doPull(dir) {
     const tgt = pullTarget(dir);
-    if (!tgt) return;
+    if (!tgt) return false;
     const i = curNb.pages.findIndex((p) => p.id === curPage);
-    if (tgt === 'new') { addPage(curNb.pages.length); return; }
-    if (tgt === 'grow') { growPage(); return; }
+    if (tgt === 'new') { addPage(curNb.pages.length); return true; }
+    if (tgt === 'grow') { growPage(); return true; }
     openPage(curNb.id, curNb.pages[tgt === 'next' ? i + 1 : i - 1].id);
     if (tgt === 'prev') { view.oy = -1e9; clampView(); render(); } // לעמוד הקודם: מגיעים לסוף שלו
+    return true;
   }
   function touchUp(e) {
     const t = touches.get(e.pointerId);
@@ -3977,7 +3978,7 @@
     if (g.frozen) { followScroll(); requestRender(); return; }
     if (g.pull) {
       if (!sel && pullHintOn) { pullHintOn = false; overlayDirty = true; clearOverlay(); if (shapeEdit) drawShapeHandles(); laserRedraw(); }
-      if (Math.abs(g.pull) >= PULL_PX) { doPull(Math.sign(g.pull)); return; }
+      if (Math.abs(g.pull) >= PULL_PX && doPull(Math.sign(g.pull))) return; // אין לאן (למשל מעל העמוד הראשון): ממשיכים לציור החד
     }
     const sm = g.samples || [];
     if (!g.pinched && sm.length >= 2) {
@@ -4116,7 +4117,7 @@
     if (e.pointerType === 'pen') lastPenAt = Math.max(lastPenAt, performance.now() - (PALM_MS - HOVER_MS));
     // העט כבר באוויר אבל הרמת העט לא הגיעה (קורה לפעמים): מסיימים את הקו עכשיו.
     // אחרת הריחוף המשיך את הקו בלחץ האחרון (קו שנמשך לבד / נמרח)
-    if (penHover(e) && busy()) { onPenUp(e); return; }
+    if (penHover(e)) { if (busy()) onPenUp(e); else penIsDown = false; return; }
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     const list = (evs.length ? evs : [e]).filter((ce) => !penHover(ce));
     if (!list.length) return;
@@ -4207,7 +4208,15 @@
     if (laserLive) laserUp();
   }
   window.addEventListener('pagehide', flushLive);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushLive(); saveCurThumb(); if (undoPid) saveUndoNow(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { requestRender(); return; } // חזרה: ציור מיד (גם השכבה המהירה), ולא רק בנגיעה הבאה
+    flushLive();
+    // הרמה של עט / אצבע בזמן שהאפליקציה ברקע לא תמיד מגיעה: מתחילים נקי (אחרת הגלילה חסומה, או זום מ"אצבע" שכבר לא שם)
+    penIsDown = false; fingerPid = fingerAt = null;
+    touches.clear(); gesture = tap = null; stopInertia(); clearLongPress();
+    inkStale(); // אם תוכן הקנבס הולך לאיבוד ברקע, לא תוצג שכבה ריקה / שחורה
+    saveCurThumb(); if (undoPid) saveUndoNow();
+  });
 
   document.addEventListener('keydown', (e) => {
     if (!$('#textDlg').hidden || !$('#triDlg').hidden) return; // הקלדה בחלון
@@ -4886,8 +4895,6 @@
   // ===================== מחברות ועמודים =====================
   const pagesPanel = $('#pagesPanel'), ppList = $('#ppList'), library = $('#library');
   const KEBAB = '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
-  const FOLDER_SVG = '<svg viewBox="0 0 120 96"><path d="M6 14a8 8 0 0 1 8-8h30l10 10h52a8 8 0 0 1 8 8v58a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#e8b93a"/><path d="M6 30h108v52a8 8 0 0 1-8 8H14a8 8 0 0 1-8-8z" fill="#f6d365"/></svg>';
-  const PAPER_OPTS = [['blank', 'ריק'], ['lines', 'שורות'], ['grid', 'משבצות']];
   let loadToken = 0;
 
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -5879,14 +5886,15 @@
     if (hasCur) { curNb = null; curPage = null; await openLatest(); }
   }
   // קובצי PDF שאף עמוד (גם בסל) כבר לא משתמש בהם נמחקים
+  // הרשימה נבנית רק כשמגיע התור (ולא לפניו); pdfPin = קובץ באמצע ייבוא / שכפול, שעוד אין מחברת שמפנה אליו
   function gcFiles() {
-    const used = new Set(), pids = new Set(), recIds = new Set();
-    for (const nb of lib.notebooks.values()) {
-      for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
-      for (const m of nb.recs || []) recIds.add(m.id);
-    }
     persist(async () => {
-      const ids = (await DB.fileIds()).filter((id) => {
+      const all = await DB.fileIds(), used = new Set(pdfPin), pids = new Set(), recIds = new Set(pdfPin);
+      for (const nb of lib.notebooks.values()) {
+        for (const p of nb.pages) { pids.add(p.id); if (p.bg) used.add(p.bg.file); }
+        for (const m of nb.recs || []) recIds.add(m.id);
+      }
+      const ids = all.filter((id) => {
         const s = String(id);
         if (s.startsWith('outbox:')) return false;
         if (s.startsWith('undo:')) return !pids.has(s.slice(5)); // היסטוריית ביטול של עמוד שנמחק סופית
@@ -5928,12 +5936,14 @@
       if (!blob) continue;
       const nm = Object.assign({}, m, { id: 'rec:' + uid() });
       delete nm.trq; // התמלול עצמו (אם יש) מועתק; תור לא
+      pdfPin.add(nm.id);
       await persist(() => DB.putFile({ id: nm.id, blob }));
       recs.push(nm);
     }
     if (recs.length) copy.recs = recs;
     await persist(() => DB.putRec('notebooks', copy));
     lib.notebooks.set(copy.id, copy);
+    for (const m of recs) pdfPin.delete(m.id);
     return copy;
   }
   async function copyFolderTree(f, parent, suffix) {
@@ -5989,11 +5999,7 @@
     try {
       toast('מכין גיבוי…');
       const { blob, name } = await buildBackup(scope);
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'machberet-' + safeName(name) + '-' + fileStamp() + '.json';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      downloadBlob(blob, 'machberet-' + safeName(name) + '-' + fileStamp() + '.json');
       if (!scope.nb && !scope.folder) { settings.lastBackup = Date.now(); saveSettings(); }
       toast('הגיבוי נבדק ונשמר בתיקיית ההורדות ✓');
       if (!library.hidden) renderLibrary();
@@ -6309,7 +6315,7 @@
     // הקלטה פעילה: הפרטים שלה ממשיכים להתעדכן באותו אובייקט
     if (recorder) for (const n of nRecs) if (n.id === recorder.nb.id) n.recs = (n.recs || []).filter((m) => m.id !== recorder.meta.id).concat([recorder.meta]);
     // קול של הקלטה שכבר קיים כאן (או שמוקלט עכשיו) לא מוחלף: הוא שלם לפחות כמו זה שבגיבוי
-    const haveIds = new Set((await DB.fileIds()).map(String));
+    const haveIds = await haveAudio();
     const auds = v.auds.filter((a) => a.blob && !haveIds.has(a.id) && !(recorder && recorder.meta.id === a.id)).map((a) => ({ id: a.id, name: '', blob: a.blob }));
     await DB.restoreAll(fRecs, nRecs, v.recs, v.pages, v.imgs, v.files.concat(auds)); // הכול או כלום
     for (const f of v.files) dropPdf(f.id);
@@ -6324,6 +6330,8 @@
       }
     }
     for (const p of v.pages) { setThumbUrl(p, null); histories.delete(p); }
+    // גם היסטוריית הביטול השמורה: אחרי השחזור היא לא מתאימה לעמוד (ביטול היה יכול להוסיף קו פעמיים)
+    await persist(() => DB.delFiles(v.pages.map((p) => 'undo:' + p))).catch(() => {});
     if (curNb && v.pages.includes(curPage)) await openPage(curNb.id, curPage);
     else updatePageUI();
   }
@@ -6480,7 +6488,7 @@
   async function gfetch(url, opt, again) {
     opt = opt || {};
     // זמן קצוב (גם להעלאה גדולה ברשת איטית): בקשה תקועה לא משאירה את Drive "עסוק" עד סגירת האפליקציה
-    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 180000);
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 180000 + (opt.body && opt.body.size || 0) / 50); // + זמן לפי הגודל (50KB בשנייה)
     let r;
     try { r = await fetch(url, Object.assign({}, opt, { signal: ac.signal, headers: Object.assign({ Authorization: 'Bearer ' + drv.token }, opt.headers || {}) })); }
     finally { clearTimeout(timer); }
@@ -6533,9 +6541,10 @@
   }
   // ----- הקלטות ב-Drive: כל הקלטה קובץ אחד ("audio-…"), עולה פעם אחת; הגיבויים רק מפנים אליה -----
   const audName = (id) => 'audio-' + id.replace(/[^\w-]/g, '_') + '.bin';
-  async function driveFindAud(folder, id) {
+  async function driveFindAud(folder, id, size) { // כמה קבצים באותו שם: זה שבגודל הנכון
     const l = await gjson(GAPI + 'files?' + qs({ q: qstr(folder) + ' in parents and trashed=false and name=' + qstr(audName(id)), fields: 'files(id,size)', pageSize: '10' }));
-    return (l.files || [])[0] || null;
+    const fs = l.files || [];
+    return fs.find((f) => +f.size === size) || fs[0] || null;
   }
   // לפני העלאת גיבוי: מעלים את ההקלטות שהוא מפנה אליהן ועוד לא ב-Drive. false = הקלטה השתנתה/נמחקה (צריך גיבוי חדש)
   async function driveAudios(refs) {
@@ -6544,7 +6553,7 @@
     const folder = await driveFolder();
     for (const r of refs) {
       if (d.aud[r.id] === r.size) continue;
-      const have = await driveFindAud(folder, r.id); // אולי כבר עלה (והשמירה בהגדרות לא הספיקה)
+      const have = await driveFindAud(folder, r.id, r.size); // אולי כבר עלה (והשמירה בהגדרות לא הספיקה)
       if (!(have && +have.size === r.size)) {
         const b = await recBlob(r.id);
         if (!b || b.size !== r.size) return false;
@@ -6559,7 +6568,7 @@
   // skip = "שחזור בלי ההקלטות החסרות": הקלטה שלא ירדה מדלגים עליה (אפשר להוריד אותה בשחזור נוסף מאותו גיבוי).
   // מחזיר כמה הקלטות חסרות
   async function fetchRefAudio(v, skip) {
-    const haveIds = new Set((await DB.fileIds()).map(String));
+    const haveIds = await haveAudio();
     const need = v.auds.filter((a) => a.ref && !a.blob && !haveIds.has(a.id));
     if (!need.length) return 0;
     let folder;
@@ -6572,7 +6581,7 @@
     for (const a of need) {
       toast('מוריד הקלטות מ-Drive… ' + (++i) + '/' + need.length);
       try {
-        const f = await driveFindAud(folder, a.id);
+        const f = await driveFindAud(folder, a.id, a.size);
         if (!f) throw new Error('missing ' + a.id);
         const raw = await (await gfetch(GAPI + 'files/' + f.id + '?alt=media')).arrayBuffer();
         if (raw.byteLength !== a.size) throw new Error('size ' + a.id);
@@ -6598,7 +6607,10 @@
     let m = 0, p = 0;
     for (const n of lib.notebooks.values()) { m = Math.max(m, n.updated || 0, n.trashed || 0); p += n.pages.length; }
     for (const f of lib.folders.values()) m = Math.max(m, f.trashed || 0, f.created || 0);
-    return [lib.notebooks.size, lib.folders.size, p, m].join(':');
+    // גם שמות, צבעים, מיקום בתיקיות, סדר העמודים ומועדפים (קודם שינוי כזה לא גרם לגיבוי עד הכתיבה הבאה)
+    const org = [...lib.notebooks.values()].map((n) => [n.id, n.name, n.parent, n.cover, n.pages.map((g) => g.id + g.type + (g.fav ? '*' : ''))].join())
+      .concat([...lib.folders.values()].map((f) => [f.id, f.name, f.parent, f.color, f.order].join()));
+    return [lib.notebooks.size, lib.folders.size, p, m, hashOf(org.join('|'))].join(':');
   }
   // מכין גיבוי של הכול ושם אותו בתיבת היציאה (מחליף גיבוי קודם שעוד לא עלה)
   async function queueDrive() {
@@ -6944,6 +6956,7 @@
     if (importBusy) return;
     importBusy = true;
     let msg = null, ok = false, pinned = null;
+    const dest = target === 'append' ? curNb : null; // המחברת שממנה ביקשו (אפשר לעבור למחברת אחרת בזמן הייבוא)
     try {
       toast('פותח את הקובץ…');
       const pdfjs = await loadPdfjs();
@@ -6961,15 +6974,16 @@
         p.cleanup();
         if (n > 20 && i % 10 === 0) toast('מייבא… ' + i + '/' + n);
       }
+      pdfPin.add(fileId); pinned = fileId; // לא משתחרר מהזיכרון, ולא נמחק ב-gcFiles, באמצע הייבוא
       await persist(() => DB.putFile({ id: fileId, name: String(file.name || ''), blob: new Blob([bytes], { type: 'application/pdf' }) }));
       pdfDocs.set(fileId, Promise.resolve(doc));
-      pdfPin.add(fileId); pinned = fileId; // לא משתחרר מהזיכרון באמצע הייבוא
       flushLive(); clearSelection();
       try { await inkConvert(pages.map((pg) => ({ pg, doc })), true); } catch (e) { console.error(e); } // כתב יד → כתב עריך (אם המשתמש רוצה)
-      if (target === 'append' && curNb) {
-        curNb.pages.push(...pages);
-        await persist(() => DB.putRec('notebooks', curNb));
-        await openPage(curNb.id, pages[0].id);
+      if (dest && lib.notebooks.has(dest.id)) {
+        dest.pages.push(...pages);
+        dest.updated = Date.now();
+        await persist(() => DB.putRec('notebooks', dest));
+        await openPage(dest.id, pages[0].id);
       } else {
         const now = Date.now(), name = String(file.name || '').replace(/\.pdf$/i, '').trim().slice(0, 80) || 'PDF';
         const nb = { id: uid(), name, parent: !library.hidden && libView === 'folder' ? libFolder : '', created: now, updated: now, pages, last: pages[0].id };
@@ -7128,14 +7142,15 @@
   async function inkConvertNb() {
     if (!curNb || viewOnly) return;
     flushLive(); clearSelection();
-    const items = [];
-    for (const pg of curNb.pages) if (pg.bg) { try { items.push({ pg, doc: await getPdf(pg.bg.file) }); } catch (e) { console.error(e); } }
+    const items = [], nb = curNb; // (אפשר לעבור למחברת אחרת בזמן הסריקה)
+    for (const pg of nb.pages) if (pg.bg) { try { items.push({ pg, doc: await getPdf(pg.bg.file) }); } catch (e) { console.error(e); } }
     if (!items.length) { toast('אין במחברת עמודי PDF'); return; }
     let n = 0;
     try { n = await inkConvert(items); } catch (e) { console.error(e); }
     if (!n) return;
-    await persist(() => DB.putRec('notebooks', curNb));
-    await openPage(curNb.id, curPage);
+    nb.updated = Date.now();
+    await persist(() => DB.putRec('notebooks', nb));
+    if (curNb === nb) await openPage(nb.id, curPage);
     toast(n === 1 ? 'עמוד אחד הומר לכתב' : n + ' עמודים הומרו לכתב');
   }
 
@@ -7521,10 +7536,14 @@
   async function recBlob(id) {
     const r = await DB.getFile(id);
     const keys = (await DB.fileIds()).map(String).filter((k) => k.startsWith(partPrefix(id))).sort();
-    if (!keys.length) return r && r.blob ? r.blob : null;
+    if (!keys.length) { const q = r || await DB.getFile(id); return q && q.blob ? q.blob : null; } // (אוחד בדיוק עכשיו, בין שתי הקריאות)
     const parts = r && r.blob ? [r.blob] : [];
     for (const k of keys) { const p = await DB.getFile(k); if (p && p.blob) parts.push(p.blob); }
     return parts.length ? new Blob(parts, { type: (parts[parts.length - 1].type || 'audio/webm') }) : null;
+  }
+  // ההקלטות שהקול שלהן כבר כאן, גם אם עוד לא אוחדו מהחלקים (אחרת שחזור + איחוד = הקול פעמיים)
+  async function haveAudio() {
+    return new Set((await DB.fileIds()).map(String).map((s) => (s.startsWith('recpart:') ? s.slice(8, s.lastIndexOf(':')) : s)));
   }
   // איחוד החלקים לקובץ אחד (בפעולה אחת: אם נכשל, החלקים נשארים)
   async function mergeRec(id) {
@@ -8095,7 +8114,8 @@
   }
   window.addEventListener('online', () => trSchedule(1000));
   // ----- Whisper (Groq) דרך הסקריפט: גיבוי לתמלול כשנגמרת המכסה של Gemini -----
-  async function scriptOp(body, ms) {
+  // בקשה לסקריפט (Gemini / Whisper): מחזיר את ה-JSON, או זורק שגיאה מתאימה
+  async function scriptPost(body, ms) {
     const s = scriptCfg();
     if (!s) throw aiErr('noscript');
     if (!navigator.onLine) throw aiErr('offline');
@@ -8106,7 +8126,11 @@
     } catch (e) { throw aiErr(ac.signal.aborted ? 'slow' : 'net'); } finally { clearTimeout(timer); }
     if (!r.ok) throw aiErr('net', 'script ' + r.status);
     const j = await r.json().catch(() => null);
-    if (!j) throw aiErr('script');
+    if (!j) throw aiErr('script'); // דף HTML = הסקריפט לא מאושר
+    return j;
+  }
+  async function scriptOp(body, ms) {
+    const j = await scriptPost(body, ms);
     if (j.error) {
       console.error(body.op, j);
       const st = +j.status || 0;
