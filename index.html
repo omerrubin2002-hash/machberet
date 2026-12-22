@@ -153,7 +153,7 @@
     <button data-cmd="pdfList" id="pdfListBtn">ה-PDF שייצאתי</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.0</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.02</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -204,7 +204,8 @@
     <button data-shape="rect">מלבן</button>
     <button data-shape="ellipse">עיגול</button>
   </div>
-  <div class="menu-label">משולשים</div>
+  <button id="triHead">משולשים</button>
+  <div id="triBox" hidden>
   <div class="seg">
     <button data-shape="tri">שווה שוקיים</button>
     <button data-shape="etri">שווה צלעות</button>
@@ -212,13 +213,15 @@
     <button data-shape="r45">45°</button>
     <button data-shape="r30">30°-60°</button>
   </div>
-  <div class="menu-label">לימוד</div>
+  <button id="triExact" class="wide">משולש בגודל מדויק…</button>
+  </div>
+  <div class="menu-label">סרט הסתרה (ללימוד)</div>
   <div class="seg">
     <button data-shape="tape">סרט הסתרה</button>
     <button id="tapeHide">הסתרת הכול</button>
     <button id="tapeShow">גילוי הכול</button>
   </div>
-  <button id="triExact" class="wide">משולש בגודל מדויק…</button>
+  <div id="tapeCols"></div>
   <label class="toggle"><span>יישור (זווית ישרה, ריבוע, עיגול)</span><input type="checkbox" id="shapeSnap"></label>
   <label class="toggle"><span>צורה בהחזקת העט בסוף הקו</span><input type="checkbox" id="holdShape"></label>
 </div>
