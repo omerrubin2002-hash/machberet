@@ -1079,7 +1079,7 @@
     if (ictx && !moving) {
       ictx.setTransform(1, 0, 0, 1, 0, 0);
       ictx.globalAlpha = 1;
-      ictx.drawImage(mainC, 0, 0);
+      if (mainC.width && mainC.height) ictx.drawImage(mainC, 0, 0); // קנבס בגודל 0 (האפליקציה עוד נפתחת) זורק שגיאה
       inkC.style.visibility = 'visible';
     }
     rendered = { s, ox, oy };
@@ -1185,6 +1185,7 @@
   // fromBar: גובה הסרגל השתנה (שורה שנייה נוספה/ירדה): הדף נשאר בדיוק באותו מקום במסך, בלי קפיצה
   function resize(fromBar) {
     const r = stage.getBoundingClientRect(), oldTop = stageTop;
+    if (!r.width || !r.height) return; // המסך עוד לא קיבל גודל (הפעלה): יגיע אירוע resize נוסף
     let cx = 0, cy = 0;
     if (!firstLayout) { cx = (W / 2 - view.ox) / view.s; cy = (H / 2 - view.oy) / view.s; }
     W = r.width; H = r.height; stageLeft = r.left; stageTop = r.top;
@@ -7593,7 +7594,12 @@
   async function pasteImage() {
     let msg = 'לא הצלחתי לקרוא את הלוח.\nאם הדפדפן שואל, צריך לאשר גישה ללוח.';
     try {
-      if (navigator.clipboard && navigator.clipboard.read) {
+      if (isNativeApp()) { // WebView חוסם קריאה מהלוח: דרך התוסף
+        msg = 'לא הצלחתי לקרוא את הלוח.';
+        const c = await window.Capacitor.nativePromise('AppTools', 'pasteImage', {});
+        if (c && c.data) { insertImage(await (await fetch('data:' + c.mime + ';base64,' + c.data)).blob(), pasteImage); return; }
+        msg = 'אין תמונה בלוח.\nמעתיקים תמונה (למשל צילום מסך: שיתוף ← העתקה), ואז מנסים שוב.';
+      } else if (navigator.clipboard && navigator.clipboard.read) {
         for (const it of await navigator.clipboard.read()) {
           const t = it.types.find((x) => x.startsWith('image/'));
           if (t) { insertImage(await it.getType(t), pasteImage); return; }
@@ -8013,6 +8019,10 @@
   async function keepAwake() {
     try { if (recorder && navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) { /* ignore */ }
   }
+  // באפליקציה לאנדרואיד: שירות שמשאיר את המיקרופון פועל גם כשיוצאים מהאפליקציה (בלעדיו נשמר שקט)
+  function recService(on) {
+    if (isNativeApp()) window.Capacitor.nativePromise('AppTools', on ? 'recStart' : 'recStop', {}).catch((e) => console.error(e));
+  }
   // resume = המשך של הקלטה מושהית (חלק חדש באותה קבוצה, באותה מחברת)
   async function startRec(resume) {
     if (recorder || recBusy || !curNb) return;
@@ -8045,6 +8055,7 @@
     recTimer = setInterval(recTick, 1000);
     updateRecUI();
     keepAwake();
+    recService(true);
     recGuard();
     toast(P ? 'ממשיך להקליט… (אותה הקלטה)' : 'מקליט… אפשר לכתוב במקביל');
   }
@@ -8101,6 +8112,7 @@
       R.stream.getTracks().forEach((t) => t.stop());
       if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
       if (recorder === R) recorder = null;
+      recService(false);
       recPaused = pause ? { nb: R.nb, grp: R.meta.grp, part: R.meta.part || 1, mime: R.mime, total: grpMs(R.nb, R.meta.grp, null) } : null;
       if (recHist) { recHist = false; try { history.back(); } catch (e) { /* ignore */ } }
     }
@@ -9039,8 +9051,9 @@
   updateUndoUI();
   resize();
 
-  async function boot() {
+  async function boot(again) {
     try {
+      lib.folders.clear(); lib.notebooks.clear();
       const [fs, nbs] = await Promise.all([DB.all('folders'), DB.all('notebooks')]);
       for (const f of fs) lib.folders.set(f.id, f);
       for (const n of nbs) if (n && Array.isArray(n.pages) && n.pages.length) lib.notebooks.set(n.id, n);
@@ -9060,7 +9073,13 @@
       // פתיחת האפליקציה: תמיד מהספרייה הראשית (בקשת המשתמש), המחברת האחרונה פתוחה מאחוריה
       openLibrary();
       if (libView !== 'root') go('root');
-    } catch (err) { console.error(err); setStatus('⚠ אין גישה לאחסון'); }
+    } catch (err) {
+      console.error(err);
+      // תקלה רגעית באחסון בזמן ההפעלה: מנסים שוב, ולא נשארים על דף ריק בלי מחברות
+      if ((again || 0) < 3) { await new Promise((r) => setTimeout(r, 400)); return boot((again || 0) + 1); }
+      setStatus('⚠ אין גישה לאחסון');
+      dialog({ title: 'המחברות לא נטענו.\nהן לא נמחקו. צריך לפתוח שוב.', ok: 'נסה שוב', noCancel: true }).then(() => location.reload());
+    }
   }
   const driveAfter = DRIVE_CLIENT_ID ? readRedirectToken() : '';
   const driveLink = DRIVE_CLIENT_ID ? readDriveLink() : null;
