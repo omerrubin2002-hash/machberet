@@ -2985,7 +2985,7 @@
     try {
       await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, items }));
       stkChanged();
-      toast('המדבקה נשמרה · להדבקה: ⋮ ← הוספה ← מדבקות');
+      toast('המדבקה נשמרה · להדבקה: ⋮ ← הוספת תמונה, PDF או מדבקה');
     } catch (err) { console.error(err); info('המדבקה לא נשמרה. נסה שוב.'); }
   }
   async function stkThumb(s) {
@@ -6633,6 +6633,15 @@
     const known = new Set([...lib.folders.keys(), ...v.folders.map((f) => f.id)]);
     const fRecs = v.folders.map((f) => Object.assign({}, lib.folders.get(f.id) || {}, f, { parent: f.parent && known.has(f.parent) ? f.parent : '' }));
     // עמוד שהועבר למחברת אחרת אחרי הגיבוי נשאר איפה שהוא עכשיו (אותו עמוד בשתי מחברות = מחיקה באחת מוחקת גם בשנייה)
+    // מכשיר חדש: המחברת הריקה שנוצרת לבד משתמשת במזהה 'p1', כמו העמוד הראשון של המחברת הישנה. אם הוא ריק: מקבל מזהה חדש
+    const first = [...lib.notebooks.values()].find((n) => n.pages.some((p) => p.id === 'p1'));
+    if (first && !v.nbs.some((n) => n.id === first.id) && !(await DB.load('p1')).length && !(await DB.loadImgs('p1')).length) {
+      const id = uid();
+      first.pages.find((p) => p.id === 'p1').id = id;
+      if (first.last === 'p1') first.last = id;
+      if (curPage === 'p1') { curPage = id; settings.page = id; saveSettings(); }
+      saveRec('notebooks', first);
+    }
     const owner = new Map();
     for (const n of lib.notebooks.values()) for (const p of allPages(n)) owner.set(p.id, n.id);
     const has = (list, p) => list.some((q) => q.id === p.id);
