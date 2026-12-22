@@ -126,6 +126,7 @@
       page: typeof s.page === 'string' ? s.page : '',
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
+      pdfs: Array.isArray(s.pdfs) ? s.pdfs.filter((p) => p && typeof p.uri === 'string').slice(0, 30) : [], // PDF שיוצאו באפליקציה: { uri, name, at }
       stkAt: +s.stkAt || 0, // שינוי אחרון במדבקות (כדי שייכנס לגיבוי האוטומטי)
       continuous: s.continuous === true,
       ai: (() => { // model ריק = המודל האוטומטי (auto), ואם אין = GEMINI_MODEL
@@ -7313,9 +7314,21 @@
   // אחרי שמירה באפליקציה: אפשר לפתוח או לשתף מיד
   async function savedDialog(f, title) {
     const how = await dialog({ title, list: [{ label: 'פתיחה', value: 'view' }, { label: 'שיתוף (Drive, וואטסאפ…)', value: 'send' }] });
-    if (!how) return;
+    if (how) openSaved(f, how);
+  }
+  async function openSaved(f, how) {
     try { await window.Capacitor.nativePromise('FileSaver', 'open', { uri: f.uri, mime: f.mime, how }); }
-    catch (e) { console.error(e); toast('לא נמצאה אפליקציה שפותחת את הקובץ. הוא שמור בהורדות.'); }
+    catch (e) { console.error(e); toast('לא הצלחתי לפתוח. אם הקובץ לא נמחק, הוא בתיקיית ההורדות.'); }
+  }
+  // "ה-PDF שייצאתי": 30 האחרונים, הקשה פותחת. הקבצים עצמם בהורדות; כאן רק הקישור אליהם
+  async function pdfListMenu() {
+    if (!settings.pdfs.length) { info('עוד אין קובצי PDF ברשימה.\nכל PDF שתייצא מעכשיו יופיע כאן.'); return; }
+    const p2 = (v) => String(v).padStart(2, '0');
+    const f = await dialog({ title: 'ה-PDF שייצאתי', list: settings.pdfs.map((p) => {
+      const d = new Date(p.at), n = String(p.name);
+      return { label: (n.length > 30 ? n.slice(0, 30) + '…' : n) + ' · ' + dayText(p.at) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()), value: p };
+    }) });
+    if (f) openSaved({ uri: f.uri, mime: 'application/pdf' }, 'view');
   }
   const OLD_APK = 'הקובץ לא נשמר.\nהאפליקציה המותקנת ישנה: צריך להתקין פעם אחת את קובץ ההתקנה החדש (machberet.apk).';
 
@@ -7782,7 +7795,11 @@
       toast('ה-PDF נשמר בתיקיית ההורדות ✓');
     } catch (err) { console.error(err); failed = true; old = !!err.old; } finally { exportBusy = false; }
     if (old) { info(OLD_APK); return; }
-    if (saved) savedDialog(saved, 'ה-PDF נשמר בתיקיית ההורדות ✓');
+    if (saved) {
+      settings.pdfs = [{ uri: saved.uri, name, at: Date.now() }].concat(settings.pdfs).slice(0, 30);
+      saveSettings();
+      savedDialog(saved, 'ה-PDF נשמר בתיקיית ההורדות ✓');
+    }
     if (failed && await dialog({ title: 'הייצוא ל-PDF לא הצליח.\nשום דבר לא השתנה.', ok: 'נסה שוב' })) exportPdf(pages, name);
   }
   async function exportPdfMenu() {
@@ -7807,6 +7824,7 @@
     $('#normalBtn').hidden = !big;
     $('#shrinkBtn').hidden = !big;
     $('#crossBtn').hidden = !settings.continuous;
+    $('#pdfListBtn').hidden = !isNativeApp(); // בדפדפן אי אפשר לפתוח קובץ מההורדות
     $('#darkBtn').classList.toggle('on', settings.dark);
     $('#growBtn').classList.toggle('on', !!(curPg() && curPg().grow));
     $('#infBtn').classList.toggle('on', !!(curPg() && curPg().inf));
@@ -7883,6 +7901,7 @@
     else if (cmd === 'pdfAdd') pickPdf('append');
     else if (cmd === 'pdfInk') inkConvertNb();
     else if (cmd === 'pdfExport') exportPdfMenu();
+    else if (cmd === 'pdfList') pdfListMenu();
     else if (cmd === 'recs') recListMenu();
     else if (cmd === 'sums') sumListMenu();
     else if (cmd === 'ask') askNotebook();
