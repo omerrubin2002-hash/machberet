@@ -99,6 +99,7 @@
       shape: {
         kind: s.shape && ['line', 'arrow', 'rect', 'ellipse', 'tri', 'rtri', 'etri', 'r45', 'r30', 'tape'].includes(s.shape.kind) ? s.shape.kind : 'line',
         snap: !(s.shape && s.shape.snap === false),
+        tape: s.shape && /^#[0-9a-f]{6}$/i.test(s.shape.tape) ? s.shape.tape : '#f2c14e', // צבע סרט ההסתרה
       },
       holdShape: s.holdShape !== false, // החזקת העט בסוף צורה = צורה נקייה
       recentNbs: Array.isArray(s.recentNbs) ? s.recentNbs.filter((x) => typeof x === 'string').slice(0, 8) : [], // מעבר מהיר
@@ -736,7 +737,7 @@
   }
   // סרט הסתרה (ללימוד): מלבן אטום שמסתיר את מה שמתחתיו. נשמר כמו כל קו (type 'tape'), כך שביטול, לאסו, גיבוי והעתקה עובדים.
   // הקשה מגלה / מסתירה. מה שגלוי נשמר רק בזיכרון: בפתיחה הבאה של האפליקציה הכול שוב מוסתר.
-  const TAPE_COLOR = '#f2c14e', tapeOpen = new Set();
+  const TAPE_COLORS = [['#f2c14e', 'צהוב'], ['#f2a0b5', 'ורוד'], ['#8fcf9f', 'ירוק'], ['#8bb8f0', 'כחול'], ['#c3a6e8', 'סגול'], ['#a3a3a3', 'אפור']], tapeOpen = new Set();
   const tapeBox = (st) => (st.shape ? polyBox(st.shape.p) : st.bbox);
   const inBox = (b, x, y) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
   const tapeShut = (st) => st.type === 'tape' && !tapeOpen.has(st.id);
@@ -1828,7 +1829,7 @@
     const hl = inkTool() === 'hl', k = ink(hl ? 'hl' : 'pen');
     shapeLive = {
       pointerId: e.pointerId, x0: x, y0: y, kind: settings.shape.kind, st: null,
-      base: settings.shape.kind === 'tape' ? { type: 'tape', color: TAPE_COLOR, size: 2 } : { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() },
+      base: settings.shape.kind === 'tape' ? { type: 'tape', color: settings.shape.tape, size: 2 } : { type: hl ? 'hl' : settings.penType, color: k.color, size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx), t: Date.now() },
     };
   }
   function moveShape(x, y) {
@@ -1882,7 +1883,7 @@
     const B = sel.items.map((s) => s.bbox), b = [Math.min(...B.map((q) => q[0])), Math.min(...B.map((q) => q[1])), Math.max(...B.map((q) => q[2])), Math.max(...B.map((q) => q[3]))];
     const p = [Math.max(0, b[0] - 4), Math.max(0, b[1] - 4), Math.min(PAGE_W, b[2] + 4), Math.min(PAGE_H, b[3] + 4)];
     clearSelection();
-    commit({ add: [shapeStroke({ k: 'rect', p }, { type: 'tape', color: TAPE_COLOR, size: 2 })], remove: [] });
+    commit({ add: [shapeStroke({ k: 'rect', p }, { type: 'tape', color: settings.shape.tape, size: 2 })], remove: [] });
     render();
     toast('הקשה באצבע על הסרט מגלה ומסתירה');
   }
@@ -3063,10 +3064,14 @@
       b.addEventListener('click', () => { ctxMenu.hidden = true; fn(); });
       ctxMenu.appendChild(b);
     }
+    ctxMenu.className = '';
+    placeCtx(cx, cy);
+  }
+  function placeCtx(cx, cy) {
     ctxMenu.hidden = false;
     const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
     let top = cy - h - 40;
-    if (top < 64) top = cy + 40;
+    if (top < 64) top = Math.max(8, Math.min(cy + 40, window.innerHeight - h - 8));
     ctxMenu.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, cx - w / 2)) + 'px';
     ctxMenu.style.top = top + 'px';
   }
@@ -3088,7 +3093,7 @@
       if (!selDrag || selDrag.pointerId !== L.id || selDrag.lifted) return;
       selDrag = null;
       t.ignored = true; // הרמת האצבע לא תעשה כלום
-      showCtx(L.cx, L.cy, selMenuItems(L.cx, L.cy));
+      showSelMenu(L.cx, L.cy);
     } else {
       if (busy() || viewOnly || loading || (gesture && (gesture.moved || gesture.pinched))) return;
       const x = wx(L.cx), y = wy(L.cy), im = imageAt(x, y);
@@ -3099,9 +3104,7 @@
       if (shapeAt(x, y, true)) { clearSelection(); editShapeAt(x, y, true); shapeHint(); return; } // לחיצה ארוכה על צורה: ידיות
       if (im) { // לחיצה ארוכה על תמונה: בוחרת רק את התמונה (בלי הכתב שעליה), ותפריט
         selectImage(im);
-        const items = selMenuItems(L.cx, L.cy);
-        if (clipboard) items.push(['הדבקה', () => pasteAt(x, y)]);
-        showCtx(L.cx, L.cy, items);
+        showSelMenu(L.cx, L.cy, clipboard ? () => pasteAt(x, y) : null);
       } else { // מקום ריק: הדבקה (אם יש משהו מועתק) והוספת תמונה בדיוק כאן
         const items = clipboard ? [['הדבקה', () => pasteAt(x, y)]] : [];
         items.push(['תמונה מהגלריה', () => { imgAt = { x, y }; galFile.click(); }],
@@ -3137,24 +3140,63 @@
     render();
     updateUI();
   }
-  function selStyleMenu(cx, cy, what) {
-    if (what === 'type') showCtx(cx, cy, [['כדורי', 'felt'], ['נובע', 'fountain'], ['נובע דק', 'fine'], ['מכחול', 'brush'], ['עיפרון', 'pencil']]
-      .map(([label, t]) => [label, () => restyleSelection({ type: t })]));
-    else showCtx(cx, cy, settings.penColors.map((c) => ['', () => restyleSelection({ color: c }), c]));
+  const PEN_KINDS = [['כדורי', 'felt'], ['נובע', 'fountain'], ['נובע דק', 'fine'], ['מכחול', 'brush'], ['עיפרון', 'pencil']];
+  function selStyleMenu(cx, cy) {
+    { // בחירה של סרטי הסתרה בלבד: הצבעים של הסרט
+      const cols = sel && sel.items.every((st) => st.type === 'tape') ? TAPE_COLORS.map((c) => c[0]) : settings.penColors;
+      showCtx(cx, cy, cols.map((c) => ['', () => restyleSelection({ color: c }), c]));
+    }
   }
-  function selMenuItems(cx, cy) {
-    const items = [['העתקה', copyToClipboard], ['שכפול', copySelection], ['שמירה כמדבקה', saveSticker], ['סרט הסתרה', coverSelection]];
-    if (sel && sel.items.some((st) => !st.img)) items.push(['סוג עט', () => selStyleMenu(cx, cy, 'type')]);
-    if (sel && sel.items.some((st) => !st.img || isTyped(st))) items.push(['צבע', () => selStyleMenu(cx, cy, 'color')]);
-    if (sel && inkRec() && sel.items.some((st) => !st.img && notHl(st))) items.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
-    if (sel && sel.img && sel.img.ink && sel.img.ink.lines) items.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
-    if (sel && isTyped(sel.img)) items.push(['עריכת טקסט', () => editTyped(sel.img)]);
-    else if (sel && sel.img && sel.img.ink) items.push(['חזרה לכתב', unconvertSelection]);
-    if (sel && sel.img) items.push(['סיבוב', rotateSelImg], ['חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }]);
-    if (sel && scriptCfg()) items.push(['הסבר', explainSelection]);
-    if (sel && scriptCfg() && sel.items.some((st) => !st.img && notHl(st))) items.push(['מתמטיקה לטקסט', mathSelection]);
-    items.push(['מחיקה', deleteSelection]);
-    return items;
+  // התפריט של מה שנבחר: שורת סמלים (הנפוצות), פעולות של תמונה / טקסט, וקבוצות שנפתחות בהקשה (אחת בכל פעם)
+  function showSelMenu(cx, cy, paste) {
+    if (!sel) return;
+    const text = sel.items.some((st) => !st.img && notHl(st)), im = sel.img, gem = !!scriptCfg();
+    const btn = (label, fn, cls, icon) => {
+      const b = document.createElement('button');
+      if (icon) b.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS[icon] + '"/></svg>';
+      b.appendChild(Object.assign(document.createElement('span'), { textContent: label }));
+      if (cls) b.className = cls;
+      b.addEventListener('click', fn);
+      return b;
+    };
+    const run = (fn) => () => { ctxMenu.hidden = true; fn(); };
+    ctxMenu.textContent = '';
+    const top = document.createElement('div');
+    top.className = 'cm-top';
+    top.appendChild(btn('העתקה', run(copyToClipboard), '', 'clip'));
+    top.appendChild(btn('שכפול', run(copySelection), '', 'copy'));
+    if (sel.items.some((st) => !st.img || isTyped(st))) top.appendChild(btn('צבע', run(() => selStyleMenu(cx, cy)), '', 'cover'));
+    top.appendChild(btn('מחיקה', run(deleteSelection), 'danger', 'del'));
+    ctxMenu.appendChild(top);
+    const add = (label, fn) => ctxMenu.appendChild(btn(label, run(fn)));
+    const group = (label, items) => {
+      if (items.length < 2) { items.forEach(([l, fn]) => add(l, fn)); return; }
+      const box = document.createElement('div');
+      box.className = 'cm-sub'; box.hidden = true;
+      for (const [l, fn] of items) box.appendChild(btn(l, run(fn)));
+      const h = btn(label, () => {
+        const open = box.hidden;
+        ctxMenu.querySelectorAll('.cm-sub').forEach((x) => { x.hidden = true; });
+        ctxMenu.querySelectorAll('.cm-head').forEach((x) => x.classList.remove('open'));
+        box.hidden = !open; h.classList.toggle('open', open);
+        placeCtx(cx, cy);
+      }, 'cm-head');
+      ctxMenu.append(h, box);
+    };
+    if (paste) add('הדבקה', paste);
+    if (isTyped(im)) add('עריכת טקסט', () => editTyped(im));
+    if (im) { add('סיבוב', rotateSelImg); add('חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }); }
+    if (text) group('סוג עט', PEN_KINDS.map(([label, t]) => [label, () => restyleSelection({ type: t })]));
+    const tx = [];
+    if (inkRec() && text) tx.push(['המרה לטקסט', () => convertMenu(cx, cy)]);
+    if (im && im.ink && im.ink.lines) tx.push(['הצעות אחרות', () => altMenu(cx, cy)], ['עריכת טקסט', () => editTextMenu(cx, cy)]);
+    if (im && im.ink && !isTyped(im)) tx.push(['חזרה לכתב', unconvertSelection]);
+    if (gem && text) tx.push(['מתמטיקה לטקסט', mathSelection]);
+    if (gem) tx.push(['הסבר', explainSelection]);
+    group(gem ? 'טקסט ו-Gemini' : 'טקסט', tx);
+    group('שמירה והסתרה', [['שמירה כמדבקה', saveSticker], ['סרט הסתרה', coverSelection]]);
+    ctxMenu.className = 'cm';
+    placeCtx(cx, cy);
   }
 
   // ===================== Gemini (דרך הסקריפט הקבוע; המפתח שמור רק בסקריפט) =====================
@@ -4404,6 +4446,7 @@
 
   // ===================== סרגל =====================
   const colorsEl = $('#colors'), palette = $('#palette'), menu = $('#menu');
+  const tapeCols = $('#tapeCols');
   const pops = { pen: $('#penMenu'), hl: $('#hlMenu'), eraser: $('#eraserMenu'), lasso: $('#lassoMenu'), shape: $('#shapeMenu'), text: $('#textMenu'), laser: $('#laserMenu') };
   // הגדלים בתוך התפריט של כל כלי (הקשה על כלי שכבר נבחר), לא בסרגל: כך הסרגל נכנס במסך (7.28, בקשת המשתמש)
   const sizeEls = { pen: $('#penSizes'), hl: $('#hlSizes'), text: $('#textSizes'), shape: $('#shapeSizes') };
@@ -4658,6 +4701,8 @@
     $('#hlBand').style.stroke = settings.hl.color; // סמל המדגש בסרגל: פס בצבע המדגש הנוכחי
     // תפריט הצורות
     pops.shape.querySelectorAll('[data-shape]').forEach((b) => b.classList.toggle('active', b.dataset.shape === settings.shape.kind));
+    triHead.classList.toggle('active', TRI_KINDS.some(([k]) => k === settings.shape.kind));
+    tapeCols.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.c === settings.shape.tape));
     $('#shapeSnap').checked = settings.shape.snap;
     $('#holdShape').checked = settings.holdShape;
   }
@@ -4666,6 +4711,18 @@
     saveSettings(); updateUI();
     pops.shape.hidden = true;
   }));
+  // צבע סרט ההסתרה: הקשה על צבע בוחרת גם את הכלי
+  for (const [c, name] of TAPE_COLORS) {
+    const b = document.createElement('button');
+    b.dataset.c = c; b.style.background = c;
+    b.setAttribute('aria-label', 'סרט הסתרה ' + name);
+    b.addEventListener('click', () => {
+      settings.shape.tape = c; settings.shape.kind = 'tape';
+      saveSettings(); updateUI();
+      pops.shape.hidden = true;
+    });
+    tapeCols.appendChild(b);
+  }
   // משולש בגודל מדויק (במשבצות): נוצר באמצע המסך, עם ידיות
   const TRI_KINDS = [['tri', 'שווה שוקיים'], ['etri', 'שווה צלעות'], ['rtri', 'ישר זווית'], ['r45', '45°'], ['r30', '30°-60°']];
   // חלון משלו עם תצוגה מקדימה חיה (מתעדכנת בכל שינוי סוג/מספר), כולל המידות והזוויות
@@ -4755,6 +4812,9 @@
     requestAnimationFrame(triUpdate);
     return new Promise((res) => { triResolve = res; });
   }
+  const triBox = $('#triBox'), triHead = $('#triHead');
+  const triOpen = (on) => { triBox.hidden = !on; triHead.classList.toggle('open', on); };
+  triHead.addEventListener('click', () => triOpen(triBox.hidden));
   $('#triExact').addEventListener('click', async () => {
     pops.shape.hidden = true;
     if (!curPage || viewOnly) return;
@@ -4891,6 +4951,7 @@
       if (el.hidden) {
         closePops();
         if (t === 'eraser') updateEraserMenu();
+        if (t === 'shape') triOpen(TRI_KINDS.some(([k]) => k === settings.shape.kind));
         updateUI();
         el.hidden = false;
         placePop(el, b);
@@ -4989,6 +5050,7 @@
     up: 'M12 19V5 M6 11l6-6 6 6',
     star: 'M12 4l2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z',
     copy: 'M9 9h10v10H9z M15 9V5H5v10h4',
+    clip: 'M9 4h6v3H9z M9 5.5H5.5V20h13V5.5H15 M9 12h6 M9 16h4',
     sort: 'M7 5v14 M4 16l3 3 3-3 M17 19V5 M14 8l3-3 3 3',
     down: 'M12 5v14 M6 13l6 6 6-6',
     pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h4',
