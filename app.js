@@ -6280,18 +6280,20 @@
   async function exportBackup(scope) {
     if (backupBusy) return;
     backupBusy = true;
-    let failed = false;
+    let failed = false, saved = null, old = false;
     try {
       toast('מכין גיבוי…');
       const { blob, name } = await buildBackup(scope);
-      downloadBlob(blob, 'machberet-' + safeName(name) + '-' + fileStamp() + '.json');
+      saved = await saveOut(blob, 'machberet-' + safeName(name) + '-' + fileStamp() + '.json');
       if (!scope.nb && !scope.folder) { settings.lastBackup = Date.now(); saveSettings(); }
       toast('הגיבוי נבדק ונשמר בתיקיית ההורדות ✓');
       if (!library.hidden) renderLibrary();
     } catch (err) {
       console.error(err);
-      failed = true;
+      failed = true; old = !!err.old;
     } finally { backupBusy = false; }
+    if (old) { info(OLD_APK); return; }
+    if (saved) savedDialog(saved, 'הגיבוי נבדק ונשמר בתיקיית ההורדות ✓');
     if (failed && await dialog({ title: 'הגיבוי לא הצליח.\nשום דבר לא נמחק או השתנה.', ok: 'נסה שוב' })) exportBackup(scope);
   }
   // בונה קובץ גיבוי ובודק אותו (קורא אותו בחזרה). זורק שגיאה אם משהו לא שלם.
@@ -7291,6 +7293,30 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
+  // שומר קובץ בתיקיית ההורדות. באפליקציה לאנדרואיד: דרך התוסף FileSaver, כי ה-WebView מתעלם מהורדות בלי שגיאה.
+  // מחזיר { uri, mime } (אנדרואיד) או null (דפדפן). זורק שגיאה אם הקובץ לא נשמר שלם; err.old = האפליקציה המותקנת ישנה
+  async function saveOut(blob, name) {
+    if (!isNativeApp()) { downloadBlob(blob, name); return null; }
+    const call = (m, o) => window.Capacitor.nativePromise('FileSaver', m, o || {});
+    try { await call('begin', { name, mime: blob.type || 'application/octet-stream' }); }
+    catch (e) { if (!/^(io|sdk)$/.test(e && e.message)) e.old = true; throw e; }
+    const STEP = 3 * 512 * 1024;
+    for (let i = 0; i < blob.size; i += STEP) {
+      const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob.slice(i, i + STEP)); });
+      await call('append', { data: url.slice(url.indexOf(',') + 1) });
+    }
+    const f = await call('finish');
+    if (f.size !== blob.size) throw new Error('size');
+    return { uri: f.uri, mime: blob.type };
+  }
+  // אחרי שמירה באפליקציה: אפשר לפתוח או לשתף מיד
+  async function savedDialog(f, title) {
+    const how = await dialog({ title, list: [{ label: 'פתיחה', value: 'view' }, { label: 'שיתוף (Drive, וואטסאפ…)', value: 'send' }] });
+    if (!how) return;
+    try { await window.Capacitor.nativePromise('FileSaver', 'open', { uri: f.uri, mime: f.mime, how }); }
+    catch (e) { console.error(e); toast('לא נמצאה אפליקציה שפותחת את הקובץ. הוא שמור בהורדות.'); }
+  }
+  const OLD_APK = 'הקובץ לא נשמר.\nהאפליקציה המותקנת ישנה: צריך להתקין פעם אחת את קובץ ההתקנה החדש (machberet.apk).';
 
   // ===================== ייבוא PDF =====================
   // הקובץ נשמר פעם אחת; כל עמוד במחברת מפנה לעמוד שלו בקובץ, וכותבים מעליו כמו על דף ריק
@@ -7709,7 +7735,7 @@
   async function exportPdf(pages, name) {
     if (exportBusy || !pages.length) return;
     exportBusy = true;
-    let failed = false;
+    let failed = false, saved = null, old = false;
     try {
       toast('מכין PDF…');
       flushLive();
@@ -7746,9 +7772,11 @@
       const bytes = await doc.save();
       // בדיקה: פותחים את הקובץ שנוצר ומוודאים שכל העמודים שם
       if ((await P.PDFDocument.load(bytes)).getPageCount() !== pages.length) throw new Error('verify');
-      downloadBlob(new Blob([bytes], { type: 'application/pdf' }), 'machberet-' + safeName(name) + '-' + fileStamp() + '.pdf');
+      saved = await saveOut(new Blob([bytes], { type: 'application/pdf' }), 'machberet-' + safeName(name) + '-' + fileStamp() + '.pdf');
       toast('ה-PDF נשמר בתיקיית ההורדות ✓');
-    } catch (err) { console.error(err); failed = true; } finally { exportBusy = false; }
+    } catch (err) { console.error(err); failed = true; old = !!err.old; } finally { exportBusy = false; }
+    if (old) { info(OLD_APK); return; }
+    if (saved) savedDialog(saved, 'ה-PDF נשמר בתיקיית ההורדות ✓');
     if (failed && await dialog({ title: 'הייצוא ל-PDF לא הצליח.\nשום דבר לא השתנה.', ok: 'נסה שוב' })) exportPdf(pages, name);
   }
   async function exportPdfMenu() {
