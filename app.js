@@ -127,6 +127,7 @@
       page: typeof s.page === 'string' ? s.page : '',
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
+      sideShut: Array.isArray(s.sideShut) ? s.sideShut.filter((x) => typeof x === 'string') : [], // סרגל הצד: תיקיות מקופלות
       pdfs: Array.isArray(s.pdfs) ? s.pdfs.filter((p) => p && typeof p.uri === 'string').slice(0, 30) : [], // PDF שיוצאו באפליקציה: { uri, name, at }
       stkAt: +s.stkAt || 0, // שינוי אחרון במדבקות (כדי שייכנס לגיבוי האוטומטי)
       continuous: s.continuous === true,
@@ -336,12 +337,20 @@
     addDot(path, x2, y2, r2);
   }
 
+  // לכמה חלקים לחלק את הקטע B-C (משתמש ב-A,B,C,D): לפי האורך, ובנקודות דלילות גם לפי הפנייה (אחרת אות קטנה יוצאת מצולע)
+  function curveSteps(d, len) {
+    const steps = Math.max(1, Math.ceil(d / len));
+    if (d <= 0.4) return steps;
+    const ax = C[0] - A[0], ay = C[1] - A[1], bx = D[0] - B[0], by = D[1] - B[1];
+    return Math.max(steps, Math.min(10, Math.ceil(Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) / 0.15)));
+  }
+
   // מקטע i: מנקודה מוחלקת i ל-i+1, בעקומת Catmull-Rom.
   // st = { type, size, arc (אורך מצטבר לכל נקודה, רק למכחול), total }
   function emitSegment(path, pts, n, i, st) {
     sp(pts, n, i - 1, A); sp(pts, n, i, B); sp(pts, n, i + 1, C); sp(pts, n, i + 2, D);
     const d = Math.hypot(C[0] - B[0], C[1] - B[1]);
-    const steps = Math.max(1, Math.ceil(d / 2));
+    const steps = curveSteps(d, 2);
     const ar = st.arc;
     const s0 = ar ? ar[Math.min(i, n - 1)] : 0, s1 = ar ? ar[Math.min(i + 1, n - 1)] : 0;
     let px = B[0], py = B[1], pr = radiusAt(st, B[2], s0);
@@ -735,7 +744,7 @@
     else if (st.type === 'hl') { ctx.globalAlpha = HL_ALPHA; ctx.fillStyle = c; }
     else { ctx.globalAlpha = 1; ctx.fillStyle = st.type === 'pencil' ? pencilPattern(ctx, c) : c; }
   }
-  // סרט הסתרה (ללימוד): מלבן אטום שמסתיר את מה שמתחתיו. נשמר כמו כל קו (type 'tape'), כך שביטול, לאסו, גיבוי והעתקה עובדים.
+  // סרט הסתרה (להוראה): מלבן אטום שמסתיר את מה שמתחתיו. נשמר כמו כל קו (type 'tape'), כך שביטול, לאסו, גיבוי והעתקה עובדים.
   // הקשה מגלה / מסתירה. מה שגלוי נשמר רק בזיכרון: בפתיחה הבאה של האפליקציה הכול שוב מוסתר.
   const TAPE_COLORS = [['#f2c14e', 'צהוב'], ['#f2a0b5', 'ורוד'], ['#8fcf9f', 'ירוק'], ['#8bb8f0', 'כחול'], ['#c3a6e8', 'סגול'], ['#a3a3a3', 'אפור']], tapeOpen = new Set();
   const tapeBox = (st) => (st.shape ? polyBox(st.shape.p) : st.bbox);
@@ -1121,7 +1130,8 @@
     clearTimeout(cacheTimer);
     cacheTimer = setTimeout(() => {
       if (cacheValid && !cacheLow) return;
-      if (live || eraseState || lassoLive || selDrag || gesture || inertia || shapeLive || laserLive || penIsDown) { scheduleCache(); return; }
+      if (live || eraseState || lassoLive || selDrag || gesture || inertia || shapeLive || laserLive || penIsDown ||
+        performance.now() - lastPenAt < 1200) { scheduleCache(); return; } // לא ברווח קצר בין שני קווים (מצייר את כל הדף = תקיעה)
       buildCache();
     }, 700);
   }
@@ -1428,17 +1438,19 @@
       type: hl ? 'hl' : settings.penType, color: k.color,
       size: hl ? HL_SIZES[k.sizeIdx] : penSize(settings.penType, k.sizeIdx),
       smart: hl && settings.hl.mode === 'smart',
-      hlPath: null, fast: false, t: Date.now(),
+      hlPath: null, fast: false, t: Date.now(), press: e.pressure > 0,
     };
     addLivePoint(x, y, pressureOf(e));
     const p = new Path2D();
     startDot(p, live.pts, live.n, live);
     if (hl) { live.hlPath = p; liveDrawHL(); return; }
     if (ictx) { // כתיבה מהירה: השכבה המהירה מקבלת העתק של הדף ומוצגת מעליו
-      ictx.setTransform(1, 0, 0, 1, 0, 0);
-      ictx.globalAlpha = 1;
-      ictx.drawImage(mainC, 0, 0);
-      inkC.style.visibility = 'visible';
+      if (!inkShown()) { // כבר מוצגת = זהה לקנבס הראשי (כל שינוי בו מעדכן או מסתיר אותה): אין צורך להעתיק את כל הדף בכל נגיעה
+        ictx.setTransform(1, 0, 0, 1, 0, 0);
+        ictx.globalAlpha = 1;
+        ictx.drawImage(mainC, 0, 0);
+        inkC.style.visibility = 'visible';
+      }
       live.fast = true;
       fillWorld(ictx, p, live);
     }
@@ -1451,9 +1463,39 @@
     if (!inkShown() || (live && live.fast)) return;
     inkC.style.visibility = 'hidden';
   }
+  // ----- קצב העט: כמה נקודות בשנייה מגיעות מהעט. נרשם רק כשהקצב נופל (כתב איטי / מרובע), כדי לדעת אם
+  // הטאבלט שולח פחות נקודות או שהאפליקציה עמוסה. מוצג בהגדרות ← אודות. נשמר רק במכשיר -----
+  const pace = { last: [], best: 0, slow: 0, on: false, t0: Date.now() };
+  const paceLog = () => { try { const a = JSON.parse(localStorage.getItem('machberet.pace')); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  function paceAdd(L, e, list, w0) {
+    if (e.pointerType !== 'pen') return;
+    const p = L.pace || (L.pace = { t: 0, ms: 0, n: 0, ev: 0, work: 0, lag: 0 });
+    for (const ce of list) {
+      const dt = ce.timeStamp - p.t;
+      if (p.t && dt >= 0 && dt < 120) { p.ms += dt; p.n++; }
+      p.t = ce.timeStamp;
+    }
+    p.ev++; p.work += performance.now() - w0; p.lag += Math.max(0, w0 - e.timeStamp);
+  }
+  function paceEnd(L) {
+    const p = L.pace;
+    if (!p || p.ms < 120 || p.n < 4 || L.arc[L.n - 1] * view.s < 40) return; // קו קצר או עט שנח: לא אומר כלום
+    const hz = p.n * 1000 / p.ms;
+    pace.last.push(hz); if (pace.last.length > 7) pace.last.shift();
+    if (pace.last.length < 5) return;
+    const med = pace.last.slice().sort((a, b) => a - b)[pace.last.length >> 1];
+    pace.best = Math.max(pace.best, med);
+    if (med > pace.best * 0.75) pace.on = false;
+    if (pace.on || med > pace.best * 0.55) return;
+    pace.on = true;
+    const rec = { at: Date.now(), hz: Math.round(med), best: Math.round(pace.best), up: Math.round((Date.now() - pace.t0) / 60000),
+      work: Math.round(p.work / p.ev * 10) / 10, lag: Math.round(p.lag / p.ev), rec: !!recorder };
+    try { localStorage.setItem('machberet.pace', JSON.stringify([rec].concat(paceLog()).slice(0, 10))); } catch (e) { /* ignore */ }
+  }
   function finishStroke() {
     const L = live;
     live = null;
+    paceEnd(L);
     if (L.type === 'hl') {
       // שרבוט הלוך-חזור במדגש מוחק, כמו בעט (לפי התנועה עצמה, גם במצב חכם)
       const raw = makeStroke({ type: 'hl', size: L.size, pts: L.pts });
@@ -4329,12 +4371,16 @@
     // אחרת הריחוף המשיך את הקו בלחץ האחרון (קו שנמשך לבד / נמרח)
     if (penHover(e)) { if (busy()) onPenUp(e); else penIsDown = false; return; }
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    const list = (evs.length ? evs : [e]).filter((ce) => !penHover(ce));
+    let list = (evs.length ? evs : [e]).filter((ce) => !penHover(ce));
+    // עט שכבר לחץ ועכשיו מדווח "נוגע" בלי לחץ = בדרך למעלה: לא מושכים את הקו לכיוון האות הבאה (מריחה)
+    if (live && live.press && e.pointerId === live.pointerId) list = list.filter((ce) => ce.pointerType !== 'pen' || ce.pressure > 0);
     if (!list.length) return;
     if (live && e.pointerId === live.pointerId) {
       if (live.shaped) return; // כבר הפך לצורה (החזקה): שאר התנועה לא משנה
-      for (const ce of list) addLivePoint(wx(ce.clientX), wy(ce.clientY), pressureOf(ce));
+      const w0 = performance.now();
+      for (const ce of list) { addLivePoint(wx(ce.clientX), wy(ce.clientY), pressureOf(ce)); if (ce.pressure > 0) live.press = true; }
       liveDraw(); // בלי חיזוי: הוא גרם לקפיצות בדיו
+      paceAdd(live, e, list, w0);
       if (live.type !== 'hl') holdCheck(); // החזקה: צורה נקייה (אם דולק בהגדרות), או לחיצה ארוכה על צורה = עריכה
     } else if (shapeLive && e.pointerId === shapeLive.pointerId) {
       moveShape(wx(e.clientX), wy(e.clientY));
@@ -5593,6 +5639,16 @@
     for (const nb of aliveNbs()) nb.pages.forEach((pg, i) => { if (pg.fav) out.push({ nb, pg, i }); });
     return out;
   }
+  // קובצי PDF שנוספו למחברות: קובץ → המחברת והעמוד הראשון שלו (גם מה שנוסף לפני שהמסך הזה היה קיים)
+  function pdfAdded() {
+    const m = new Map();
+    for (const nb of aliveNbs()) nb.pages.forEach((pg, i) => {
+      if (!pg.bg) return;
+      const k = nb.id + '|' + pg.bg.file, o = m.get(k);
+      if (o) o.n++; else m.set(k, { file: pg.bg.file, nb, pg, i, n: 1 });
+    });
+    return [...m.values()].sort((a, b) => (b.nb.created || 0) - (a.nb.created || 0));
+  }
   function trashItems() {
     const fs = [...lib.folders.values()].filter((f) => f.trashed && folderAlive(f.parent));
     const ns = [...lib.notebooks.values()].filter((n) => n.trashed && folderAlive(n.parent));
@@ -5657,10 +5713,12 @@
     $('#cntAll').textContent = aliveNbs().length;
     $('#cntFav').textContent = favPages().length || '';
     $('#cntRecs').textContent = allRecItems().length || '';
+    $('#cntPdfs').textContent = pdfAdded().length + settings.pdfs.length || '';
     $('#cntTrash').textContent = tr.n || '';
     $('#cntRoot').textContent = '';
     const tree = $('#sideTree');
     tree.textContent = '';
+    const shut = new Set(settings.sideShut);
     const walk = (parent, depth) => {
       for (const f of sortItems(aliveFolders().filter((x) => x.parent === parent), true)) {
         const b = document.createElement('button');
@@ -5672,11 +5730,28 @@
         c.className = 'cnt';
         c.textContent = aliveFolders().filter((x) => x.parent === f.id).length + aliveNbs().filter((x) => x.parent === f.id).length;
         b.append(dot, nm, c);
+        const kids = depth < 6 && aliveFolders().some((x) => x.parent === f.id);
+        if (kids) { // חץ: הסתרה / הצגה של התיקיות שבפנים (נשמר)
+          const ar = document.createElement('span');
+          ar.className = 'tw' + (shut.has(f.id) ? ' shut' : '');
+          ar.setAttribute('role', 'button');
+          ar.setAttribute('aria-label', shut.has(f.id) ? 'הצגת התיקיות שבפנים' : 'הסתרת התיקיות שבפנים');
+          ar.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+          ar.addEventListener('pointerdown', (e) => e.stopPropagation()); // לא מתחיל גרירה של התיקייה
+          ar.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const s = new Set(settings.sideShut);
+            if (!s.delete(f.id)) s.add(f.id);
+            settings.sideShut = [...s].filter((id) => lib.folders.has(id));
+            saveSettings(); renderSide();
+          });
+          b.appendChild(ar);
+        }
         // לחיצה ארוכה ושחרור = תפריט (מחיקה, שינוי שם ועוד); לחיצה ארוכה וגרירה = שינוי סדר
         b.dataset.fid = f.id;
         attachSideDrag(b, f);
         tree.appendChild(b);
-        if (depth < 6) walk(f.id, depth + 1);
+        if (kids && !shut.has(f.id)) walk(f.id, depth + 1);
       }
     };
     walk('', 0);
@@ -5782,6 +5857,7 @@
     } else if (libView === 'all') { title = 'כל המחברות'; nbs = aliveNbs(); }
     else if (libView === 'fav') { title = 'עמודים מועדפים'; const n = favPages().length; sub = n === 1 ? 'עמוד אחד' : n + ' עמודים'; }
     else if (libView === 'trash') { title = 'סל מחזור'; sub = 'מה שנמחק נשאר כאן עד שמוחקים אותו סופית'; }
+    else if (libView === 'pdfs') { title = 'קובצי PDF'; sub = 'מה שהוספת למחברות ומה שייצאת'; }
     else if (libView === 'settings') { title = 'הגדרות'; }
     else nbs = aliveNbs();
     if (nbs) {
@@ -5790,7 +5866,7 @@
     }
     $('#libTitle').textContent = title;
     $('#libSub').textContent = sub;
-    $('#libTools').hidden = ['fav', 'trash', 'settings'].includes(libView) && !libQuery;
+    $('#libTools').hidden = ['fav', 'trash', 'settings', 'pdfs'].includes(libView) && !libQuery;
     const rv = libView === 'recs';
     $('#libSort').style.display = rv ? 'none' : ''; $('#libAdd').style.display = rv ? 'none' : '';
     libSearch.placeholder = rv ? 'חיפוש בתמלולים' : 'חיפוש מחברות ותיקיות';
@@ -5936,7 +6012,8 @@
       if (!ns.length) emptyMsg('אין מחברות עדיין.');
       const g = grid('nbs');
       for (const n of ns) nbCard(g, n, jobs, openNb(n), (a) => notebookMenu(n, a));
-    } else if (libView === 'fav') {
+    } else if (libView === 'pdfs') renderPdfs(tok);
+    else if (libView === 'fav') {
       const fp = favPages();
       if (!fp.length) emptyMsg('אין עמודים מועדפים עדיין.\nמוסיפים מרשימת העמודים במחברת (כפתור ⋮ של עמוד).');
       const g = grid('nbs');
@@ -5982,6 +6059,34 @@
       }
     } else if (libView === 'settings') renderSettings();
     fillThumbs(jobs, () => tok === libToken && !library.hidden);
+  }
+
+  // קובצי PDF: נוספו (הקשה = פתיחת המחברת בעמוד הראשון של הקובץ) / יוצאו (הקשה = פתיחת הקובץ מההורדות)
+  function renderPdfs(tok) {
+    const list = (title, items, none) => {
+      secTitle(title);
+      if (!items.length) { const e = document.createElement('div'); e.className = 'pdf-none'; e.textContent = none; libBody.appendChild(e); return; }
+      const c = document.createElement('div');
+      c.className = 'set-card';
+      for (const x of items) {
+        const b = document.createElement('button'), t = document.createElement('span'), s = document.createElement('span');
+        b.className = 'pdf-row'; s.className = 'sub';
+        t.textContent = x.name; s.textContent = x.sub;
+        b.append(t, s);
+        b.addEventListener('click', x.tap);
+        if (x.file) DB.getFile(x.file).then((r) => { if (tok === libToken && r && r.name) t.textContent = r.name; }).catch((err) => console.error(err));
+        c.appendChild(b);
+      }
+      libBody.appendChild(c);
+    };
+    list('הוספתי למחברות', pdfAdded().map((o) => ({
+      file: o.file, name: o.nb.name, sub: 'במחברת "' + o.nb.name + '" · ' + (o.n === 1 ? 'עמוד ' + (o.i + 1) : o.n + ' עמודים, מעמוד ' + (o.i + 1)),
+      tap: () => { closeLibrary(); openPage(o.nb.id, o.pg.id); },
+    })), 'עוד לא הוספת PDF. מוסיפים במחברת: ⋮ ← הוספת תמונה, PDF או מדבקה.');
+    list('ייצאתי', settings.pdfs.map((p) => ({
+      name: String(p.name || 'PDF'), sub: stampText(p.at) + ' · בתיקיית ההורדות',
+      tap: () => openSaved({ uri: p.uri, mime: 'application/pdf' }, 'view'),
+    })), 'עוד אין. כל PDF שתייצא באפליקציה בטאבלט יופיע כאן (30 האחרונים).');
   }
 
   function renderSettings() {
@@ -6072,7 +6177,16 @@
       toast(aiModel() + '|' + liteModel() === before ? 'אין מודל חדש יותר שעובד' : 'עודכן ל-' + aiModel() + ' / ' + liteModel());
     }))]);
     secTitle('אודות');
-    card([row('המחברת שלי', '', Object.assign(document.createElement('span'), { textContent: ($('#verLabel') || {}).textContent || '' }))]);
+    card([row('המחברת שלי', '', Object.assign(document.createElement('span'), { textContent: ($('#verLabel') || {}).textContent || '' })),
+      row('קצב העט', paceText(), document.createElement('span'))]);
+  }
+
+  // שורה לכל נפילה בקצב: מתי, כמה נקודות בשנייה (מתוך הרגיל), דקות מאז הפתיחה, זמן ציור ועיכוב במילישניות
+  function paceText() {
+    const cur = pace.last.length >= 5 ? 'רגיל בפתיחה הזו: ' + Math.round(pace.best) + ' נקודות בשנייה. ' : '';
+    const log = paceLog();
+    if (!log.length) return cur + 'לא נרשמו האטות.';
+    return cur + 'האטות: ' + log.slice(0, 4).map((r) => stampText(r.at) + ' (' + r.hz + ' מתוך ' + r.best + ', אחרי ' + r.up + ' דק\', ציור ' + r.work + ', עיכוב ' + r.lag + (r.rec ? ', בהקלטה' : '') + ')').join(' · ');
   }
 
   // ----- פעולות -----
@@ -6363,8 +6477,12 @@
   // בונה קובץ גיבוי ובודק אותו (קורא אותו בחזרה). זורק שגיאה אם משהו לא שלם.
   // audRef (רק לגיבוי ל-Drive): הקול של הקלטה שהסתיימה לא נכנס לקובץ, רק הפניה (id + גודל). הקול עצמו עולה
   // ל-Drive פעם אחת כקובץ נפרד (driveAudios). בלי זה כל גיבוי היה מעלה את כל ההקלטות מחדש (~19MB לשעה × 15 גיבויים).
-  async function buildBackup(scope, audRef) {
+  // stop (רק בגיבוי האוטומטי): חזרו לכתוב → עוצרים (PAUSED) ומנסים שוב בהפסקה הבאה, במקום לתקוע את הכתיבה
+  const PAUSED = new Error('paused');
+  async function buildBackup(scope, audRef, stop) {
+    const chk = () => { if (stop && stop()) throw PAUSED; };
     {
+      chk();
       flushLive();
       await saveCurThumb();
       await saveChain;
@@ -6386,6 +6504,7 @@
       const fileIds = new Set();
       for (const nb of nbs) {
         for (const pg of allPages(nb)) { // (גם עמודים שבסל)
+          chk();
           if (pg.bg) fileIds.add(pg.bg.file);
           for (const s of await DB.load(pg.id)) {
             parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Array.from(s.pts, r2) }));
@@ -6398,6 +6517,7 @@
       for (const nb of nbs) {
         for (const pg of allPages(nb)) {
           for (const r of await DB.loadImgs(pg.id)) {
+            chk();
             const o = imgRec(makeImg(r));
             delete o.blob;
             o.data = await blobB64(r.blob);
@@ -6408,6 +6528,7 @@
       }
       parts.push('],"files":[');
       for (const id of fileIds) {
+        chk();
         const r = await DB.getFile(id);
         if (!r || !r.blob) continue;
         parts.push((fcount ? ',' : '') + JSON.stringify({ id, name: r.name || '', mime: r.blob.type || 'application/pdf', data: await blobB64(r.blob) }));
@@ -6442,6 +6563,7 @@
         scount++;
       }
       parts.push(']}');
+      chk();
       const blob = new Blob(parts, { type: 'application/json' });
       // בדיקה: קוראים את הקובץ בחזרה ומוודאים שהכול שם
       const back = validateBackup(await parseBackupOffThread(blob));
@@ -7029,8 +7151,8 @@
     return [lib.notebooks.size, lib.folders.size, p, m, hashOf(org.join('|')), settings.stkAt].join(':');
   }
   // מכין גיבוי של הכול ושם אותו בתיבת היציאה (מחליף גיבוי קודם שעוד לא עלה)
-  async function queueDrive() {
-    const { blob, refs } = await buildBackup({}, true);
+  async function queueDrive(stop) {
+    const { blob, refs } = await buildBackup({}, true, stop);
     const sig = libSig(); // אחרי buildBackup: הוא שומר את העמוד הפתוח ומעדכן את התאריך. קודם: חתימה ישנה → גיבוי כפול מיותר
     const created = Date.now();
     await persist(() => DB.putFile({ id: OUTBOX, name: 'machberet-backup-' + fileStamp() + '.json', blob, created, sig, refs }));
@@ -7086,9 +7208,9 @@
       const pending = await DB.getFile(OUTBOX);
       if (!pending && libSig() !== settings.drive.sig && Date.now() - drv.lastQ > (soon ? 60e3 : DRIVE_EVERY)) {
         backupBusy = true;
-        try { await queueDrive(); } finally { backupBusy = false; }
+        try { await queueDrive(() => live || penIsDown || performance.now() - lastPenAt < 1500); } finally { backupBusy = false; }
       }
-    } catch (err) { console.error(err); return; }
+    } catch (err) { if (err !== PAUSED) console.error(err); return; }
     driveFlush();
   }
   setInterval(() => {
@@ -7732,7 +7854,7 @@
     out.push(B[0], B[1], radiusAt(st, B[2], 0));
     for (let i = 0; i < n - 1; i++) {
       sp(pts, n, i - 1, A); sp(pts, n, i, B); sp(pts, n, i + 1, C); sp(pts, n, i + 2, D);
-      const steps = Math.max(1, Math.ceil(Math.hypot(C[0] - B[0], C[1] - B[1]) / 3));
+      const steps = curveSteps(Math.hypot(C[0] - B[0], C[1] - B[1]), 3);
       const s0 = ar ? ar[Math.min(i, n - 1)] : 0, s1 = ar ? ar[Math.min(i + 1, n - 1)] : 0;
       for (let q = 1; q <= steps; q++) {
         const t = q / steps, t2 = t * t, t3 = t2 * t;
