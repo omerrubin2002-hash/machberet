@@ -263,12 +263,44 @@
   })();
 
   let saveChain = Promise.resolve();
-  function persist(fn) {
+  // שמירה שנכשלה: האזהרה נשארת עד שהכתב של העמוד נשמר באמת. pages: עמוד → הקווים שלו (null = העמוד הפתוח), again: פעולות לחזור עליהן
+  let saveFail = null;
+  function noteSaveFail(fn) {
+    const first = !saveFail;
+    if (first) saveFail = { pages: new Map(), again: [], wait: 4000 };
+    if (curPage && !saveFail.pages.has(curPage)) saveFail.pages.set(curPage, null);
+    if (fn) saveFail.again.push(fn);
+    if (first) setTimeout(repairSave, saveFail.wait);
+  }
+  function repairSave() {
+    const S = saveFail;
+    if (!S) return;
+    const later = () => { S.wait = Math.min(60e3, S.wait * 2); setTimeout(repairSave, S.wait); };
+    if (busy() || loading) { setTimeout(repairSave, 2000); return; }
+    saveChain = saveChain.then(async () => {
+      let reopen = false;
+      for (const [pid, items] of [...S.pages]) {
+        const list = items || (pid === curPage && !loading ? strokes.concat(images) : null);
+        if (!list) continue; // העמוד באמצע טעינה: נשאר ברשימה
+        if (list.length) await DB.put(list);
+        if (items && pid === curPage) reopen = true;
+        S.pages.delete(pid);
+      }
+      if (curNb) await DB.putRec('notebooks', curNb);
+      while (S.again.length) { await S.again[0](); S.again.shift(); }
+      if (S.pages.size) { later(); return; }
+      saveFail = null;
+      setStatus('');
+      if (reopen && !busy()) { const n = curNb, p = curPage; setTimeout(() => { if (curNb === n && curPage === p && !busy()) openPage(n.id, p); }, 0); }
+    }).catch((err) => { console.error(err); later(); });
+  }
+  // again: אפשר לחזור על הפעולה מאוחר יותר בלי נזק (למשל חלק של הקלטה, עם מזהה משלו)
+  function persist(fn, again) {
     // כישלון רגעי (המאגר נסגר ברקע, המערכת עמוסה): ניסיון אחד נוסף באותו מקום בתור. קודם הקו נשאר רק בזיכרון
     const p = saveChain.then(fn).catch((err) => { console.error(err); return new Promise((r) => setTimeout(r, 400)).then(fn); });
     saveChain = p.then(
-      () => { if ($('#status').textContent.startsWith('⚠ השמירה')) setStatus(''); },
-      (err) => { console.error(err); setStatus('⚠ השמירה נכשלה'); }
+      () => {},
+      (err) => { console.error(err); setStatus('⚠ השמירה נכשלה, מנסה שוב'); noteSaveFail(again && fn); }
     );
     return p;
   }
@@ -5193,6 +5225,7 @@
     clearSelection();
     laserClear(); // סימוני המצביע שייכים לעמוד הקודם
     saveCurThumb();
+    if (saveFail && saveFail.pages.has(curPage) && !saveFail.pages.get(curPage) && !loading) saveFail.pages.set(curPage, strokes.concat(images)); // הכתב שלא נשמר לא הולך לאיבוד במעבר עמוד
     recOnOpen(nbId);
     const tok = ++loadToken;
     loading = true;
@@ -5694,10 +5727,11 @@
     renderLibrary();
     driveOnLibrary();
   }
-  function closeLibrary() { library.hidden = true; libToken++; closePopMenu(null); }
+  function closeLibrary() { library.hidden = true; library.classList.remove('side-open'); libToken++; closePopMenu(null); }
   function go(view, folder) {
     libView = view; libFolder = folder || '';
     libQuery = ''; libSearch.value = '';
+    library.classList.remove('side-open');
     renderLibrary();
     libBody.scrollTop = 0;
   }
@@ -5768,7 +5802,7 @@
       if (bad || drv.state === 'up' || drv.state === 'offline' || !bs.warn) {
         note.className = 'backup-note' + (bad ? ' warn' : '');
         note.textContent = driveStatusText();
-        note.onclick = bad ? driveTapNote : null;
+        note.onclick = bad ? driveTapNote : drv.state !== 'up' && drv.state !== 'offline' && unbacked() ? () => driveNow() : null;
       } else note.onclick = () => driveNow();
     }
   }
@@ -5891,6 +5925,13 @@
     else if (a === 'pdf') pickPdf('new');
   });
   $('#libClose').addEventListener('click', closeLibrary);
+  // מסך צר (מפוצל): תפריט הצד נפתח בכפתור, ונסגר בהקשה מחוץ לו
+  $('#libMenu').addEventListener('click', (e) => { e.stopPropagation(); library.classList.add('side-open'); });
+  library.addEventListener('click', (e) => {
+    if (!library.classList.contains('side-open') || e.target.closest('.lib-side, #libMenu')) return;
+    e.stopPropagation(); e.preventDefault();
+    library.classList.remove('side-open');
+  }, true);
   $('#libBtn').addEventListener('click', openLibrary);
   // כפתור "מחברות אחרונות" בסרגל: מעבר בנגיעה אחת (בלי לעבור דרך הספרייה)
   $('#recentBtn').addEventListener('click', async (e) => {
@@ -6459,7 +6500,7 @@
   let backupBusy = false;
   // scope: {} = הכול, { nb } = מחברת אחת, { folder } = תיקייה עם כל מה שבתוכה
   async function exportBackup(scope) {
-    if (backupBusy) return;
+    if (backupBusy) { toast('גיבוי אחר בהכנה עכשיו. אפשר לנסות שוב בעוד כמה שניות'); return; }
     backupBusy = true;
     let failed = false, saved = null, old = false;
     try {
@@ -6658,6 +6699,8 @@
     if (+p.h > baseH(np)) np.h = +p.h;
     if (!np.bg && p.inf) np.inf = true;
     if (!np.bg && fin(+p.w) && +p.w > PAGE_W0 && +p.w < 1e6) np.w = +p.w;
+    if (fin(+p.sx) && +p.sx) np.sx = +p.sx;
+    if (fin(+p.sy) && +p.sy) np.sy = +p.sy;
     return np;
   }
   function validateBackup(data) {
@@ -6817,10 +6860,45 @@
     if (!library.hidden) renderLibrary();
     toast(miss ? 'השחזור הושלם ✓ (' + miss + ' הקלטות לא ירדו; שחזור נוסף מאותו גיבוי ינסה שוב)' : 'השחזור הושלם ✓');
   }
+  // עמוד שקיים גם כאן וגם בגיבוי: הדף נשאר בגודל הגדול מהשניים (קודם חזר לגודל שבגיבוי והכתב החדש נעלם מהעין),
+  // ובדף אינסופי שהתוכן שלו זז מאז הגיבוי, מיישרים את הכתב הישן עם החדש
+  async function alignPages(v) {
+    const cur = new Map();
+    for (const n of lib.notebooks.values()) for (const p of allPages(n)) cur.set(p.id, p);
+    const move = (r, dx, dy) => {
+      if (r.pts) {
+        const pts = Array.from(r.pts);
+        for (let i = 0; i < pts.length; i += 3) { pts[i] += dx; pts[i + 1] += dy; }
+        return Object.assign({}, r, { pts: r.pts instanceof Float32Array ? Float32Array.from(pts) : pts }, r.shape ? { shape: { k: r.shape.k, p: r.shape.p.map((q, i) => q + (i % 2 ? dy : dx)) } } : {});
+      }
+      return Object.assign({}, r, { cx: r.cx + dx, cy: r.cy + dy });
+    };
+    for (const nb of v.nbs) for (const p of allPages(nb)) {
+      const c = cur.get(p.id);
+      if (!c) continue;
+      const dx = (c.sx || 0) - (p.sx || 0), dy = (c.sy || 0) - (p.sy || 0);
+      const bx = Math.max(0, dx), by = Math.max(0, dy), hx = Math.max(0, -dx), hy = Math.max(0, -dy); // כמה מזיזים את הגיבוי / את מה שכאן
+      if (bx || by) for (const k of ['recs', 'imgs']) v[k] = v[k].map((r) => (r.page === p.id ? move(r, bx, by) : r));
+      if (hx || hy) {
+        const ids = new Set(v.recs.concat(v.imgs).map((r) => r.id));
+        for (const r of await DB.load(p.id)) if (!ids.has(r.id)) v.recs.push(move(r, hx, hy));
+        for (const r of await DB.loadImgs(p.id)) if (!ids.has(r.id)) v.imgs.push(move(r, hx, hy));
+        if (!v.pages.includes(p.id)) v.pages.push(p.id);
+      }
+      const h = Math.max((c.h || 0) + (c.h ? hy : 0), pageH(p) + by), w = Math.max((c.w || 0) + (c.w ? hx : 0), pageW(p) + bx);
+      if (h > baseH(p)) p.h = h;
+      if (!p.bg && w > PAGE_W0) p.w = w;
+      for (const [k, q] of [['sx', bx], ['sy', by]]) if (q) p[k] = (p[k] || 0) + q;
+    }
+  }
   async function applyRestore(v) {
     flushLive(); clearSelection();
     await saveCurThumb();
     await saveChain;
+    // על עותק: אם השחזור נכשל ומנסים שוב, לא מזיזים פעמיים
+    v = Object.assign({}, v, { recs: v.recs.slice(), imgs: v.imgs.slice(), pages: v.pages.slice(),
+      nbs: v.nbs.map((n) => Object.assign({}, n, { pages: n.pages.map((p) => Object.assign({}, p)) }, n.ptrash ? { ptrash: n.ptrash.map((p) => Object.assign({}, p)) } : {})) });
+    await alignPages(v);
     const known = new Set([...lib.folders.keys(), ...v.folders.map((f) => f.id)]);
     const fRecs = v.folders.map((f) => Object.assign({}, lib.folders.get(f.id) || {}, f, { parent: f.parent && known.has(f.parent) ? f.parent : '' }));
     // עמוד שהועבר למחברת אחרת אחרי הגיבוי נשאר איפה שהוא עכשיו (אותו עמוד בשתי מחברות = מחיקה באחת מוחקת גם בשנייה)
@@ -6940,7 +7018,9 @@
   function signInRedirect(after) {
     flushLive();
     try { sessionStorage.setItem('machberet.driveAfter', after || 'flush'); } catch (e) { /* ignore */ }
-    const q = new URLSearchParams({ client_id: DRIVE_CLIENT_ID, redirect_uri: appUrl(), response_type: 'token', scope: DRIVE_SCOPE, include_granted_scopes: 'true' });
+    const state = uid();
+    try { sessionStorage.setItem('machberet.driveState', state); } catch (e) { /* ignore */ }
+    const q = new URLSearchParams({ state, client_id: DRIVE_CLIENT_ID, redirect_uri: appUrl(), response_type: 'token', scope: DRIVE_SCOPE, include_granted_scopes: 'true' });
     if (settings.drive.email) q.set('login_hint', settings.drive.email); else q.set('prompt', 'select_account');
     saveChain.then(() => { location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q; });
   }
@@ -6949,8 +7029,10 @@
     if (!/(access_token|error)=/.test(location.hash)) return '';
     const h = new URLSearchParams(location.hash.slice(1));
     history.replaceState(null, '', appUrl());
-    let after = '';
+    let after = '', state = '';
+    try { state = sessionStorage.getItem('machberet.driveState') || ''; sessionStorage.removeItem('machberet.driveState'); } catch (e) { /* ignore */ }
     try { after = sessionStorage.getItem('machberet.driveAfter') || ''; sessionStorage.removeItem('machberet.driveAfter'); } catch (e) { /* ignore */ }
+    if (!state || h.get('state') !== state) return after ? 'failed' : ''; // לא התחברות שהתחילה כאן (קישור מבחוץ): מתעלמים
     if (h.get('access_token') && (h.get('scope') || '').includes(DRIVE_SCOPE)) { setToken(h.get('access_token'), h.get('expires_in')); return after || 'flush'; }
     return after ? 'failed' : '';
   }
@@ -7203,15 +7285,15 @@
     return done;
   }
   // גיבוי אוטומטי: רק כשהיו שינויים, לא יותר מפעם ב-10 דקות, ורק כשלא כותבים (20 שניות בלי מגע)
-  // soon = פתיחת הספרייה (מספיקה דקה מהגיבוי הקודם)
+  // soon = פתיחת הספרייה (מספיקה דקה מהגיבוי הקודם), 'leave' = יציאה מהאפליקציה (שתי דקות)
   async function driveAuto(soon) {
     if (!settings.drive.on || !DRIVE_CLIENT_ID || drv.busy || backupBusy) return;
     if (settings.drive.manual) { driveFlush(); return; } // גיבוי אוטומטי כבוי: רק מעלים מה שכבר ממתין (גיבוי שנעשה בלחיצה)
     try {
       const pending = await DB.getFile(OUTBOX);
-      if (!pending && libSig() !== settings.drive.sig && Date.now() - drv.lastQ > (soon ? 60e3 : DRIVE_EVERY)) {
+      if (!pending && libSig() !== settings.drive.sig && Date.now() - drv.lastQ > (soon === 'leave' ? 120e3 : soon ? 60e3 : DRIVE_EVERY)) {
         backupBusy = true;
-        try { await queueDrive(() => live || penIsDown || performance.now() - lastPenAt < 1500); } finally { backupBusy = false; }
+        try { await queueDrive(() => !document.hidden && (live || penIsDown || performance.now() - lastPenAt < 1500)); } finally { backupBusy = false; }
       }
     } catch (err) { if (err !== PAUSED) console.error(err); return; }
     driveFlush();
@@ -7220,6 +7302,12 @@
     if (document.hidden || Date.now() - lastInput < 20e3) return;
     driveAuto(false);
   }, 60e3);
+  // יציאה מהאפליקציה: מתחילים גיבוי מיד. אנדרואיד עלול לעצור אותו באמצע; אז הוא ממשיך בפתיחה הבאה (והנקודה על כפתור הספרייה נשארת)
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !recorder && !settings.drive.manual) driveAuto('leave'); });
+  // יש כתב / שינוי שעוד לא ב-Drive: נקודה כתומה על כפתור הספרייה
+  const unbacked = () => !!(settings.drive.on && DRIVE_CLIENT_ID && (pageDirty || libSig() !== settings.drive.sig));
+  function unbackedDot() { $('#libBtn').classList.toggle('unbacked', unbacked()); }
+  setInterval(() => { if (!document.hidden && !live && !penIsDown && performance.now() - lastPenAt > 1500) unbackedDot(); }, 10e3);
   // פתיחת הספרייה (הקשה): אם הטוקן פג ויש מה להעלות, חלון ההתחברות נפתח ונסגר לבד
   function driveOnLibrary() {
     if (!settings.drive.on || !DRIVE_CLIENT_ID || !navigator.onLine) return;
@@ -7240,7 +7328,7 @@
   window.addEventListener('online', () => { drv.tries = 0; driveFlush(); });
   window.addEventListener('offline', () => { if (settings.drive.on) { drv.state = 'offline'; refreshDriveUI(); } });
 
-  function refreshDriveUI() { if (!library.hidden) { renderSide(); if (libView === 'settings' && !libQuery) renderLibrary(); } }
+  function refreshDriveUI() { unbackedDot(); if (!library.hidden) { renderSide(); if (libView === 'settings' && !libQuery) renderLibrary(); } }
   function driveStatusText() {
     const d = settings.drive;
     if (drv.state === 'up') return 'מעלה גיבוי ל-Drive…';
@@ -7248,7 +7336,7 @@
     if (drv.state === 'auth') return scriptCfg() ? 'החיבור הקבוע ל-Drive לא ענה. הקשה כאן לנסות שוב.'
       : isNativeApp() ? 'צריך להדביק שוב את קוד החיבור ל-Drive (הגדרות ← Drive ← "הדבקת קוד").' : 'צריך להתחבר שוב ל-Google כדי להעלות. הקשה כאן.';
     if (drv.state === 'retry') return 'ההעלאה ל-Drive לא הצליחה. אנסה שוב בעוד כמה דקות (או הקשה כאן).';
-    return d.lastUp ? 'גובה ל-Drive: ' + stampText(d.lastUp) : 'עוד לא גובה ל-Drive';
+    return d.lastUp ? 'גובה ל-Drive: ' + stampText(d.lastUp) + (unbacked() ? ' · יש שינויים שעוד לא גובו' : ' ✓') : 'עוד לא גובה ל-Drive';
   }
   const driveError = (err) => (err && err.auth ? 'לא הצלחתי להתחבר לחשבון Google.' : !navigator.onLine ? 'אין חיבור לאינטרנט.' : 'לא הצלחתי לדבר עם Google Drive.');
 
@@ -7279,7 +7367,7 @@
   }
   // "גיבוי עכשיו": קודם התחברות (כל עוד ההקשה "טרייה"), ואז בניית הגיבוי והעלאה
   async function driveNow(hasToken) {
-    if (backupBusy) return;
+    if (backupBusy) { toast('גיבוי כבר בהכנה'); return; }
     if (!hasToken && navigator.onLine && !tokenOk()) { try { await getToken('now'); } catch (e) { drv.state = 'auth'; } }
     backupBusy = true;
     try { await queueDrive(); } catch (err) {
@@ -7383,6 +7471,8 @@
   function shiftContent(dx, dy) {
     if (!dx && !dy) return;
     clearSelection(); shapeEdit = null;
+    const pg0 = curPg(); // כמה התוכן זז בסך הכול: שחזור מגיבוי ישן מיישר לפי זה את הכתב הישן עם החדש
+    if (pg0) { pg0.sx = (pg0.sx || 0) + dx; pg0.sy = (pg0.sy || 0) + dy; }
     const memo = new Map();
     const mv = (it) => {
       let r = memo.get(it);
@@ -8094,9 +8184,12 @@
     else if (cmd === 'ask') askNotebook();
     else if (cmd === 'aihist') aiHistMenu();
     else if (cmd === 'fast') {
+      if (recorder || recPaused) { toast('קודם עוצרים את ההקלטה, ואז משנים'); return; }
+      if (importBusy || exportBusy || backupBusy) { toast('יש פעולה באמצע. אפשר לנסות שוב בעוד רגע'); return; }
       settings.fastInk = !settings.fastInk;
       saveSettings();
-      location.reload(); // הגדרת הקנבס נקבעת רק בטעינה
+      flushLive();
+      saveChain.then(() => location.reload()); // הגדרת הקנבס נקבעת רק בטעינה
     } else if (cmd === 'clear') {
       clearSelection();
       if (!(strokes.length || images.length) || viewOnly || loading) return;
@@ -8196,7 +8289,7 @@
       if (!e.data || !e.data.size) return;
       const id = partPrefix(meta.id) + String(R.seq++).padStart(6, '0'), blob = e.data;
       meta.dur = Date.now() - meta.start;
-      persist(() => DB.putFile({ id, blob }));
+      persist(() => DB.putFile({ id, blob }), true);
       saveRec('notebooks', nb);
     };
     mr.onstop = () => finishPart(R);
@@ -9292,7 +9385,12 @@
   boot().then(() => {
     recRecover(); // הקלטה שנקטעה באמצע
     trSchedule(8000); // תמלול שחיכה בתור
-    if (driveLink) { applyDriveLink(driveLink); return; } // נפתח קישור החיבור הקבוע
+    if (driveLink) { // נפתח קישור החיבור הקבוע: רק באישור (קישור של מישהו אחר היה מעביר אליו את הגיבויים)
+      if (driveLink === 'bad') { applyDriveLink(driveLink); return; }
+      dialog({ title: 'נפתח קישור שמחבר את הגיבוי ל-Google Drive.\nכל המחברות וההקלטות יגובו לחשבון שבקישור.\nלאשר רק אם זה הקישור שלך.', ok: 'זה שלי, לחבר' })
+        .then((ok) => { if (ok) applyDriveLink(driveLink); else setTimeout(driveFlush, 1000); });
+      return;
+    }
     // חזרה מדף ההתחברות של Google: ממשיכים את מה שהתחיל
     if (driveAfter === 'connect') finishConnect();
     else if (driveAfter === 'now') driveNow(true);
@@ -9304,16 +9402,28 @@
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     const hadSw = !!navigator.serviceWorker.controller, bootAt = Date.now();
     navigator.serviceWorker.register('sw.js').catch(() => {});
-    // גרסה חדשה הותקנה ברקע: בשניות הראשונות אחרי הפתיחה (ולא באמצע כתיבה) טוענים מחדש מיד; אחרת היא תיפתח בפעם הבאה
-    navigator.serviceWorker.addEventListener('controllerchange', async () => {
-      if (!hadSw) return; // התקנה ראשונה: אין גרסה ישנה
-      const typing = [dlg, textDlg, pgDlg, triDlg].some((d) => !d.hidden); // חלון עם טקסט פתוח: לא לאבד את מה שהוקלד
-      // גם לא באמצע סנכרון Drive / גיבוי / ייבוא / ייצוא / המרה / תמלול / סיכום (הגרסה תיפתח בפעם הבאה)
-      const working = drv.busy || backupBusy || importBusy || exportBusy || converting || mathBusy || trBusy || summing;
-      if (Date.now() - bootAt > 20000 || busy() || recorder || recPaused || typing || working) { toast('גרסה חדשה מוכנה: תיפתח בפעם הבאה'); return; }
-      flushLive();
-      try { await saveChain; } catch (e) { /* ignore */ }
-      location.reload();
+    // גרסה חדשה הותקנה ברקע: ב-20 השניות הראשונות טוענים מחדש מיד; אחרי זה רק כשנמצאים בספרייה בלי לגעת במסך.
+    // אם משהו באמצע (כתיבה, הקלטה, גיבוי, חלון פתוח) מחכים שייגמר ומנסים שוב (קודם: ויתור עד הפתיחה הבאה)
+    const updBlocked = () => busy() || penIsDown || loading || recorder || recPaused || recBusy || saveFail ||
+      drv.busy || backupBusy || importBusy || exportBusy || converting || mathBusy || trBusy || summing || explaining || asking ||
+      libSearch.value || ['dlg', 'textDlg', 'pgDlg', 'triDlg', 'recDlg', 'stkDlg', 'trDlg', 'aiDlg', 'sumPanel', 'player', 'popMenu'].some((id) => !$('#' + id).hidden);
+    let updWait = false, updGo = false;
+    const tryUpdate = async () => {
+      if (updGo) return;
+      const early = Date.now() - bootAt < 20000, idle = !library.hidden && Date.now() - lastInput > 3000;
+      if (!updBlocked() && (early || idle)) {
+        updGo = true;
+        flushLive();
+        try { await saveChain; } catch (e) { /* ignore */ }
+        if (!updBlocked()) { location.reload(); return; }
+        updGo = false;
+      }
+      setTimeout(tryUpdate, 2000);
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadSw || updWait) return; // התקנה ראשונה: אין גרסה ישנה
+      updWait = true;
+      tryUpdate();
     });
   }
 })();
