@@ -3001,7 +3001,10 @@
     const C = clip || clipboard;
     if (!C || busy() || loading || viewOnly) return;
     clearSelection();
-    const T = { k: 1, tx: x - C.cx, ty: y - C.cy };
+    // מדבקה: על המסך באותו גודל שבו הועתקה, בכל זום (vs = הזום בשמירה; מדבקה ישנה בלי vs: כאילו נשמרה ברוחב דף מלא).
+    // הדבקה רגילה (לא מדבקה): אותו גודל ביחס לדף
+    const k = clip ? (clip.vs > 0 ? clip.vs : fitScale()) / view.s : 1;
+    const T = { k, tx: x - C.cx * k, ty: y - C.cy * k };
     const copies = C.items.map((st) => transformStroke(st, T));
     sel = makeSel(copies, tPoly(C.poly, T));
     commit({ add: copies, remove: [] });
@@ -3022,13 +3025,13 @@
   }
   async function saveSticker() {
     if (!sel || busy()) return;
-    const S = selSnapshot(); // לפני החלון: הבחירה יכולה להתבטל בינתיים
+    const S = selSnapshot(), vs = view.s; // לפני החלון: הבחירה יכולה להתבטל בינתיים
     const name = await askName('שם המדבקה', 'מדבקה', 'שמירה');
     if (!name) return;
     // בלי זמן הכתיבה (t): הקשה על מדבקה לא תנגן הקלטה מהמחברת שממנה נלקחה
     const items = S.items.map((k) => (k.img ? Object.assign(imgRec(k), { img: true, page: '' }) : { id: 0, type: k.type, color: k.color, size: k.size, shape: k.shape, pts: k.pts }));
     try {
-      await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, items }));
+      await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, vs, items }));
       stkChanged();
       toast('המדבקה נשמרה · להדבקה: ⋮ ← הוספת תמונה, PDF או מדבקה');
     } catch (err) { console.error(err); info('המדבקה לא נשמרה. נסה שוב.'); }
@@ -6672,7 +6675,7 @@
           return r && k.img ? Object.assign(r, { img: true }) : r;
         });
         if (!items.every(Boolean)) return null;
-        stks.push({ id: s.id, name: str(s.name, 'מדבקה'), t: +s.t || 0, poly: s.poly, cx: s.cx, cy: s.cy, items });
+        stks.push({ id: s.id, name: str(s.name, 'מדבקה'), t: +s.t || 0, poly: s.poly, cx: s.cx, cy: s.cy, vs: fin(s.vs) && s.vs > 0 ? s.vs : 0, items });
       }
       for (const a of data.audio || []) {
         if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:')) return null;
