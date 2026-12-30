@@ -39,6 +39,8 @@ body {
 .group { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .sep { width: 1px; height: 28px; background: var(--line); flex: 0 0 auto; margin: 0 4px; }
 .spacer { flex: 1 1 auto; }
+#libBtn { position: relative; }
+#libBtn.unbacked::after { content: ""; position: absolute; top: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: #f08c00; pointer-events: none; }
 #status { font-size: 13px; color: #b3261e; white-space: nowrap; }
 
 button {
@@ -604,7 +606,12 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
 .switch::after { content: ""; position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: right 0.15s; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 .switch.on { background: var(--accent); }
 .switch.on::after { right: 23px; }
-@media (max-width: 700px) { .lib-side { display: none; } .lib-top, .lib-tools, #libBody { padding-left: 16px; padding-right: 16px; } }
+#libMenu { display: none; width: 44px; height: 44px; border-radius: 50%; flex: 0 0 auto; }
+#libMenu:active { background: var(--l-hover); }
+@media (max-width: 700px) { #libMenu { display: grid; place-items: center; }
+  .lib-side { display: none; }
+  #library.side-open .lib-side { display: flex; position: absolute; top: 0; bottom: 0; right: 0; z-index: 5; max-width: 85vw; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.4); }
+  .lib-top, .lib-tools, #libBody { padding-left: 16px; padding-right: 16px; } }
 
 #toast {
   position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 60;
