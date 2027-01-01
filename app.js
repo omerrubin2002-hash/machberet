@@ -128,6 +128,9 @@
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
       sideShut: Array.isArray(s.sideShut) ? s.sideShut.filter((x) => typeof x === 'string') : [], // סרגל הצד: תיקיות מקופלות
+      ppW: +s.ppW > 0 ? +s.ppW : 0, ppWC: +s.ppWC > 0 ? +s.ppWC : 0, // רוחב רשימת העמודים שנבחר בגרירה: לשוניות / עמודות (0 = הרגיל)
+      ppCols: s.ppCols === true, // מחברות מחוברות: זו ליד זו (אחרת לשוניות)
+      splitAt: +s.splitAt > 0 && +s.splitAt < 1 ? +s.splitAt : 0.5, // מסך מפוצל: מקום הקו
       filesShut: s.filesShut === true, // סרגל הצד: "הקלטות" ו"קובצי PDF" מוסתרים
       pdfs: Array.isArray(s.pdfs) ? s.pdfs.filter((p) => p && typeof p.uri === 'string').slice(0, 30) : [], // PDF שיוצאו באפליקציה: { uri, name, at }
       stkAt: +s.stkAt || 0, // שינוי אחרון במדבקות (כדי שייכנס לגיבוי האוטומטי)
@@ -573,7 +576,7 @@
   function trimPdfs() {
     if (pdfDocs.size <= PDF_KEEP) return;
     const inUse = new Set();
-    if (curNb) for (const pg of curNb.pages) if (pg.bg) inUse.add(pg.bg.file);
+    for (const nb of [curNb, split && split.nb]) if (nb) for (const pg of nb.pages) if (pg.bg) inUse.add(pg.bg.file);
     for (const id of [...pdfDocs.keys()]) { // הישנים קודם
       if (pdfDocs.size <= PDF_KEEP) break;
       if (!inUse.has(id) && !pdfPin.has(id) && Date.now() - (pdfUsed.get(id) || 0) > 60e3) { dropPdf(id); pdfUsed.delete(id); }
@@ -599,7 +602,7 @@
     e = { pg, c: null, w: 0, want: 0, queued: false, err: false, waiters: [] };
     bgCache.set(k, e);
     for (const [kk, x] of bgCache) {
-      if (bgCache.size <= BG_KEEP) break;
+      if (bgCache.size <= BG_KEEP * (split ? 2 : 1)) break;
       if (x !== e && !x.queued && !x.waiters.length) { freeBmp(x.c); bgCache.delete(kk); }
     }
     return e;
@@ -706,13 +709,17 @@
       assetRaf = 0;
       const all = assetAll, keys = new Set(assetBgs);
       assetAll = false; assetBgs.clear();
-      for (const [id, o] of others) {
-        const pg = all ? null : curNb && curNb.pages.find((p) => p.id === id);
-        if (all || (pg && pg.bg && keys.has(pg.bg.file + ':' + pg.bg.n))) freeOther(o);
-      }
-      const cp = curPg();
-      if (all || (cp && cp.bg && keys.has(cp.bg.file + ':' + cp.bg.n))) invalidateCache();
+      const drop = () => {
+        for (const [id, o] of others) {
+          const pg = all ? null : curNb && curNb.pages.find((p) => p.id === id);
+          if (all || (pg && pg.bg && keys.has(pg.bg.file + ':' + pg.bg.n))) freeOther(o);
+        }
+        const cp = curPg();
+        if (all || (cp && cp.bg && keys.has(cp.bg.file + ':' + cp.bg.n))) invalidateCache();
+      };
+      drop();
       requestRender();
+      if (split) { withSide(drop); scheduleSide(); }
     });
   }
 
@@ -895,7 +902,7 @@
   // דף + קווים, בתחום הנראה בלבד
   function drawPage(ctx, gridLW, vx0, vy0, vx1, vy1) {
     drawPaper(ctx, curType, settings.dark, gridLW, vx0, vy0, vx1, vy1, gsOf(curPg()));
-    drawBg(ctx, curPg(), ctx === mctx ? [vx0, vy0, vx1, vy1] : null);
+    drawBg(ctx, curPg(), ctx === mctx && !sideDraw ? [vx0, vy0, vx1, vy1] : null);
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, PAGE_W, PAGE_H); ctx.clip();
     const vis = (b) => !(b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1);
@@ -915,7 +922,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.fillStyle = settings.dark ? PAPER.dark.desk : PAPER.light.desk;
-    ctx.fillRect(0, 0, mainC.width, mainC.height);
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     setWorld(ctx, view);
     ctx.fillStyle = 'rgba(0,0,0,0.10)';
     ctx.fillRect(2 / s, 3 / s, PAGE_W, PAGE_H);
@@ -925,7 +932,7 @@
   // העמוד הפעיל (curPage) נשאר במערכת הצירים הרגילה; שאר העמודים מצוירים מעליו/מתחתיו לקריאה,
   // ונגיעה בעט בעמוד אחר (או גלילה אליו) הופכת אותו לפעיל בלי שהמסך זז.
   const GAP = 30;
-  const others = new Map(); // id -> { strokes, cache }
+  let others = new Map(); // (מתחלף עם הצד השני במסך מפוצל) id -> { strokes, cache }
   // שחרור התמונה של עמוד שכן מיד (באנדרואיד הזיכרון של קנבס משתחרר רק כשהגודל מתאפס). לא את התמונה שמוצגת עכשיו
   function freeOther(info) {
     if (!info) return;
@@ -953,15 +960,16 @@
   }
   function loadOther(id) {
     if (others.has(id)) return;
-    const info = { strokes: null, images: [], cache: null };
-    others.set(id, info);
+    const info = { strokes: null, images: [], cache: null }, map = others;
+    map.set(id, info);
     saveChain.then(() => Promise.all([DB.load(id), DB.loadImgs(id)])).then(([recs, ims]) => {
-      if (others.get(id) !== info) return;
+      if (map.get(id) !== info) return;
       info.images = ims.map(makeImg);
       info.strokes = recs.map(makeStroke);
+      if (map !== others) { scheduleSide(); return; }
       requestRender();
       scheduleWarm(300);
-    }).catch((err) => { console.error(err); others.delete(id); });
+    }).catch((err) => { console.error(err); map.delete(id); });
   }
   // העמודים השכנים נטענים מראש, והתמונה שלהם מוכנה ברגעים שקטים (לא באמצע גלילה, אז הגלילה לא נתקעת)
   function preloadNeighbors() {
@@ -1228,8 +1236,10 @@
   }
 
   // fromBar: גובה הסרגל השתנה (שורה שנייה נוספה/ירדה): הדף נשאר בדיוק באותו מקום במסך, בלי קפיצה
+  // fromBar === 'split': המסך התפצל / חזר / הקו זז: הזום משתנה יחד עם הרוחב
   function resize(fromBar) {
-    const r = stage.getBoundingClientRect(), oldTop = stageTop;
+    placeSplit();
+    const r = stage.getBoundingClientRect(), oldTop = stageTop, oldW = W;
     if (!r.width || !r.height) return; // המסך עוד לא קיבל גודל (הפעלה): יגיע אירוע resize נוסף
     let cx = 0, cy = 0;
     if (!firstLayout) { cx = (W / 2 - view.ox) / view.s; cy = (H / 2 - view.oy) / view.s; }
@@ -1245,12 +1255,14 @@
     invalidateCache();
     if (firstLayout) { fitWidth(); firstLayout = false; }
     else if (fromBar === true) { view.s = clampScale(view.s); view.oy -= r.top - oldTop; clampView(); }
+    else if (fromBar === 'split') refit(oldW);
     else {
       view.s = clampScale(view.s);
       view.ox = W / 2 - cx * view.s; view.oy = H / 2 - cy * view.s;
       clampView();
     }
     render();
+    if (split) sizeSide(fromBar === true ? r.top - oldTop : 0);
   }
   window.addEventListener('resize', resize);
   // גובה הסרגל (שורה אחת או שתיים במסך צר): התפריטים נפתחים מתחתיו, והדף מתאים את עצמו כשהגובה משתנה
@@ -1268,6 +1280,223 @@
     if (window.ResizeObserver) new ResizeObserver(upd).observe(bar);
     upd();
   })();
+
+  // ===================== מסך מפוצל: שתי מחברות זו ליד זו =====================
+  // הצד הפעיל הוא הדף הרגיל (#stage), וכל הכלים עובדים עליו כמו תמיד. הצד השני (#side) הוא תמונה של העמוד שלו, והמצב
+  // שלו שמור ב-split. נגיעה בצד השני מחליפה ביניהם: #stage עובר למקום שלו, וכל צד נשאר במקומו על המסך.
+  const work = $('#work'), side = $('#side'), sideC = $('#sideC'), splitBar = $('#splitBar'), SPLIT_BAR = 24, SPLIT_MIN = 220;
+  let split = null, sctx = null, sideDraw = false, sideTimer = 0;
+  const takeState = () => ({ nb: curNb, page: curPage, type: curType, ph: PAGE_H, pw: PAGE_W, strokes, images, others, W, H,
+    view: { s: view.s, ox: view.ox, oy: view.oy }, cache, cacheValid, cacheScale, cacheLow });
+  function setState(o) {
+    curNb = o.nb; curPage = o.page; curType = o.type; PAGE_H = o.ph; PAGE_W = o.pw; strokes = o.strokes; images = o.images; others = o.others; W = o.W; H = o.H;
+    Object.assign(view, o.view); cache = o.cache; cacheValid = o.cacheValid; cacheScale = o.cacheScale; cacheLow = o.cacheLow;
+  }
+  // מריץ fn כאילו הצד השני הוא הפעיל (ציור, חישובי תצוגה). הכול סינכרוני, והמצב של הצד הפעיל חוזר מיד
+  function withSide(fn) {
+    const S = split, a = takeState(), m = mctx, h = renderHide, x = renderExtra, l = loading;
+    setState(S); mctx = sctx; renderHide = renderExtra = null; loading = false; sideDraw = true;
+    try { fn(); } finally {
+      Object.assign(S, takeState());
+      setState(a); mctx = m; renderHide = h; renderExtra = x; loading = l; sideDraw = false;
+    }
+  }
+  function drawSide() {
+    clearTimeout(sideTimer); sideTimer = 0;
+    if (!split || !sctx || !sideC.width) return;
+    withSide(() => {
+      const s = view.s;
+      drawDesk(sctx, s);
+      if (!split.ready) return;
+      drawOthers(sctx, s, false);
+      const x0 = Math.max(0, -view.ox / s), y0 = Math.max(0, -view.oy / s), x1 = Math.min(PAGE_W, (W - view.ox) / s), y1 = Math.min(PAGE_H, (H - view.oy) / s);
+      if (x1 > x0 && y1 > y0) drawPage(sctx, 1 / s, x0, y0, x1, y1);
+    });
+  }
+  // ציור חוזר של הצד השני (PDF / תמונה שנטענו, מצב כהה): אף פעם לא באמצע כתיבה או גלילה
+  function scheduleSide() {
+    if (!split || sideTimer) return;
+    sideTimer = setTimeout(() => { sideTimer = 0; if (live || penIsDown || gesture || inertia) scheduleSide(); else drawSide(); }, 60);
+  }
+  function placeSplit() {
+    const on = !!split;
+    work.classList.toggle('split', on);
+    side.hidden = splitBar.hidden = !on;
+    if (!on) { stage.style.flex = stage.style.order = ''; return; }
+    const w = work.clientWidth, max = Math.max(SPLIT_MIN, w - SPLIT_BAR - SPLIT_MIN);
+    const left = Math.round(Math.max(SPLIT_MIN, Math.min(max, w * settings.splitAt - SPLIT_BAR / 2))), right = w - SPLIT_BAR - left;
+    stage.style.flex = '0 0 ' + (split.right ? right : left) + 'px'; stage.style.order = split.right ? 3 : 1;
+    side.style.flex = '0 0 ' + (split.right ? left : right) + 'px'; side.style.order = split.right ? 1 : 3;
+  }
+  // הרוחב השתנה: הזום משתנה באותו יחס (רוחב דף מלא נשאר רוחב דף מלא), וראש המסך נשאר באותו מקום בדף
+  function refit(oldW) {
+    const k = fitScale() / Math.max(0.01, (oldW - 2 * MARGIN) / PAGE_W0), top = -view.oy / view.s, cx = (oldW / 2 - view.ox) / view.s;
+    view.s = clampScale(view.s * k);
+    view.ox = W / 2 - cx * view.s; view.oy = -top * view.s;
+    clampView();
+  }
+  function sizeSide(dTop) {
+    const r = side.getBoundingClientRect(), cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
+    if (!cw || !ch) return;
+    if (!sctx) sctx = sideC.getContext('2d', { alpha: false });
+    if (sideC.width !== cw || sideC.height !== ch) { sideC.width = cw; sideC.height = ch; }
+    withSide(() => {
+      const oldW = W;
+      W = r.width; H = r.height; cacheValid = false;
+      if (!oldW) fitWidth(); else if (Math.abs(oldW - W) > 0.5) refit(oldW); else { view.oy -= dTop; clampView(); }
+    });
+    drawSide();
+  }
+  async function loadSide() {
+    const S = split;
+    try {
+      await saveChain;
+      const [recs, ims] = await Promise.all([DB.load(S.page), DB.loadImgs(S.page)]);
+      if (split !== S || S.ready) return;
+      S.images = ims.map(makeImg).sort((a, b) => a.id - b.id);
+      S.strokes = recs.map(makeStroke).sort((a, b) => a.id - b.id);
+      for (const l of [S.images, S.strokes]) if (l.length) lastId = Math.max(lastId, l[l.length - 1].id);
+      S.cacheValid = false; S.ready = true;
+      drawSide();
+    } catch (err) { console.error(err); if (split === S) { closeSplit(); toast('לא הצלחתי לפתוח את המחברת השנייה. אפשר לנסות שוב.'); } }
+  }
+  // מצב חדש לצד השני: המחברת בעמוד האחרון שלה
+  function sideState(nb) {
+    const pg = nb.pages.find((p) => p.id === nb.last) || nb.pages[0];
+    return { nb, page: pg.id, type: pg.type, ph: pageH(pg), pw: pageW(pg), strokes: [], images: [], others: new Map(), W: 0, H: 0,
+      view: { s: 1, ox: 0, oy: MARGIN }, cache: null, cacheValid: false, cacheScale: 1, cacheLow: false, ready: false };
+  }
+  // התוכן של הצד השני השתנה במאגר (שחזור, המרת כתב): טוענים אותו מחדש
+  function sideReload() {
+    if (!split) return;
+    if (!nbAlive(split.nb)) { closeSplit(); return; }
+    const old = split;
+    split = Object.assign(sideState(old.nb), { right: old.right });
+    freeSide(old); sizeSide(0); loadSide();
+  }
+  function freeSide(S) {
+    for (const o of S.others.values()) freeOther(o);
+    S.others.clear();
+    if (S.cache && S.cache !== cache) S.cache.width = 0;
+  }
+  function openSplit(nb) {
+    if (!nb || !curNb || loading || !nbAlive(nb)) return;
+    if (nb === curNb || (split && split.nb === nb)) { toast('המחברת הזו כבר פתוחה'); return; }
+    if (work.clientWidth < 2 * SPLIT_MIN + SPLIT_BAR) { toast('המסך צר מדי לשתי מחברות'); return; }
+    flushLive(); clearSelection(); closePops();
+    const old = split;
+    split = sideState(nb);
+    split.right = old ? old.right : true; // המחברת שהייתה פתוחה נשארת בימין
+    if (old) { freeSide(old); sizeSide(0); } else resize('split');
+    loadSide();
+  }
+  function closeSplit() {
+    if (!split) return;
+    const S = split;
+    flushLive();
+    split = null;
+    clearTimeout(sideTimer); sideTimer = 0; sideT.clear();
+    freeSide(S);
+    sideC.width = sideC.height = 0;
+    resize('split');
+  }
+  // הצד השני הופך לפעיל. הקו הראשון שם לא הולך לאיבוד: הכול בזיכרון, אז ההחלפה מיידית
+  function swapSides() {
+    const S = split;
+    if (!S || !S.ready || loading || !curNb) return false;
+    flushLive();
+    if (busy()) return false;
+    cancelTouchGesture();
+    clearSelection(); dropShapeEdit(); laserClear();
+    saveCurThumb();
+    if (saveFail && saveFail.pages.has(curPage) && !saveFail.pages.get(curPage)) saveFail.pages.set(curPage, strokes.concat(images)); // כמו במעבר עמוד
+    ensureRendered();
+    const a = takeState();
+    sideC.width = mainC.width; sideC.height = mainC.height;
+    sctx.drawImage(mainC, 0, 0); // הצד שעוזבים נשאר על המסך בדיוק כמו שהיה
+    clearTimeout(sideTimer); sideTimer = 0;
+    setState(S);
+    Object.assign(S, a); S.right = !S.right;
+    placeSplit();
+    const r = stage.getBoundingClientRect(), cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
+    stageLeft = r.left; stageTop = r.top; W = r.width; H = r.height;
+    if (mainC.width !== cw || mainC.height !== ch) {
+      for (const c of [mainC, overC, inkC]) { c.width = cw; c.height = ch; }
+      if (ictx) inkC.style.visibility = 'hidden';
+      overlayDirty = false;
+    } else { overlayDirty = true; clearOverlay(); }
+    pageDirty = false;
+    settings.nb = curNb.id; settings.page = curPage; saveSettings();
+    const h = historyFor(curPage);
+    undoStack = h.u; redoStack = h.r;
+    updateUndoUI(); updatePageUI(); updateUI();
+    ppNb = null;
+    if (!pagesPanel.hidden) renderPagesPanel();
+    if (!cacheValid) scheduleCache();
+    render();
+    return true;
+  }
+  // פעולה שחיכתה (תמונה שנטענת, הדבקת סיכום) ובינתיים עברו צד: חוזרים לעמוד שבו התחילה
+  function backTo(pid) { if (split && split.page === pid) swapSides(); }
+  // נגיעה בצד השני: עט / עכבר = מיד. אצבע = רק כשהיא זזה או בהקשה (כף יד שנחה שם בזמן כתיבה לא מחליפה צד)
+  const sideT = new Map();
+  function takeOver(list) {
+    if (!swapSides()) return;
+    for (const e of list) {
+      try { stage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      onDown(e);
+    }
+  }
+  side.addEventListener('pointerdown', (e) => {
+    if (!split || !split.ready || loading || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.pointerType !== 'touch') { sideT.clear(); takeOver([e]); return; }
+    if (penIsDown || busy() || touches.size || fingerPid !== null || performance.now() - lastPenAt < PALM_MS || Math.max(e.width || 0, e.height || 0) > PALM_SIZE) return;
+    sideT.set(e.pointerId, e);
+  });
+  side.addEventListener('pointermove', (e) => {
+    const d = sideT.get(e.pointerId);
+    if (!d) return;
+    if (penIsDown || Math.max(e.width || 0, e.height || 0) > PALM_SIZE) { sideT.delete(e.pointerId); return; }
+    if (Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < TOUCH_SLOP) return;
+    const list = [...sideT.values()];
+    sideT.clear();
+    takeOver(list);
+  });
+  side.addEventListener('pointerup', (e) => { if (sideT.delete(e.pointerId) && !sideT.size && !penIsDown) swapSides(); });
+  side.addEventListener('pointercancel', (e) => sideT.delete(e.pointerId));
+  side.addEventListener('contextmenu', (e) => e.preventDefault());
+  side.addEventListener('wheel', (e) => { e.preventDefault(); if (!busy()) swapSides(); }, { passive: false });
+  // הקו שבאמצע: גרירה מזיזה רק את הקו, והדפים מתאימים את עצמם בשחרור
+  (() => {
+    let d = null;
+    splitBar.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || e.target.closest('#splitX') || busy()) return;
+      e.preventDefault(); closePops();
+      d = { id: e.pointerId, x: e.clientX, dx: 0 };
+      try { splitBar.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      splitBar.classList.add('drag');
+    });
+    splitBar.addEventListener('pointermove', (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const r = work.getBoundingClientRect(), b = splitBar.offsetLeft;
+      d.dx = Math.max(SPLIT_MIN - b, Math.min(r.width - SPLIT_MIN - SPLIT_BAR - b, e.clientX - d.x));
+      splitBar.style.transform = 'translateX(' + d.dx + 'px)';
+    });
+    const up = (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const dx = e.type === 'pointerup' ? d.dx : 0;
+      d = null;
+      const at = (splitBar.offsetLeft + dx + SPLIT_BAR / 2) / work.clientWidth;
+      splitBar.classList.remove('drag'); splitBar.style.transform = '';
+      if (Math.abs(dx) < 4 || !split) return;
+      settings.splitAt = at; saveSettings();
+      flushLive();
+      resize('split');
+    };
+    splitBar.addEventListener('pointerup', up);
+    splitBar.addEventListener('pointercancel', up);
+  })();
+  $('#splitX').addEventListener('click', closeSplit);
 
   const wx = (cx) => (cx - stageLeft - view.ox) / view.s;
   const wy = (cy) => (cy - stageTop - view.oy) / view.s;
@@ -4499,7 +4728,8 @@
   }
   window.addEventListener('pagehide', flushLive);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { requestRender(); return; } // חזרה: ציור מיד (גם השכבה המהירה), ולא רק בנגיעה הבאה
+    sideT.clear();
+    if (!document.hidden) { requestRender(); scheduleSide(); return; } // חזרה: ציור מיד (גם השכבה המהירה), ולא רק בנגיעה הבאה
     flushLive();
     // הרמה של עט / אצבע בזמן שהאפליקציה ברקע לא תמיד מגיעה: מתחילים נקי (אחרת הגלילה חסומה, או זום מ"אצבע" שכבר לא שם)
     penIsDown = false; fingerPid = fingerAt = null;
@@ -5090,14 +5320,15 @@
     paper.hidden = !o.paper; paper.textContent = '';
     dlg.querySelector('[data-for=paper]').hidden = !o.paper;
     if (o.paper) buildPaperTiles(paper, () => paperVal, (t) => { paperVal = t; });
-    dlgList.hidden = !o.list; dlgList.textContent = '';
+    dlgList.hidden = !o.list && !o.fill; dlgList.textContent = '';
+    if (o.fill) o.fill(dlgList);
     if (o.list) o.list.forEach((it) => {
       const b = mk(it.label, it.danger ? 'danger' : '');
       b.addEventListener('click', () => closeDialog(it.value));
       dlgList.appendChild(b);
     });
     dlgBtns.textContent = '';
-    if (!o.list) {
+    if (!o.list && !o.fill) {
       const ok = mk(o.ok || 'אישור', 'ok' + (o.danger ? ' danger' : ''));
       dlgOk = () => closeDialog(o.input !== undefined || o.seg || o.covers || o.paper ? { text: dlgInput.value, seg: segVal, cover: coverVal, paper: paperVal } : true);
       ok.addEventListener('click', dlgOk);
@@ -5115,6 +5346,58 @@
   dlg.addEventListener('pointerdown', (e) => { if (e.target === dlg) closeDialog(null); });
   dlgInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && dlgOk) { e.preventDefault(); dlgOk(); } });
   const info = (title) => dialog({ title, ok: 'סגירה', noCancel: true });
+  // בחירת מחברת, לפי תיקיות: קודם התיקייה הראשית של המחברת from (והתת-תיקיות שלה), ואז השאר. כל תיקייה נפתחת / נסגרת
+  // בהקשה; בהתחלה פתוח רק המסלול אל from. skip = מחברות שלא מוצגות. מחזיר מחברת או null
+  async function pickNotebook(title, from, skip) {
+    const cand = aliveNbs().filter((n) => !skip.has(n)).sort(byUpdated);
+    if (!cand.length) { toast('אין עוד מחברות'); return null; }
+    const folders = aliveFolders(), ids = new Set(folders.map((f) => f.id)), home = (n) => (ids.has(n.parent) ? n.parent : '');
+    const path = folderPath(home(from)), open = new Set(path.length ? path.map((f) => f.id) : ['']);
+    const count = (id) => { const s = new Set([id, ...descFolders(id)]); return cand.filter((n) => s.has(home(n))).length; };
+    const roots = sortItems(folders.filter((f) => !ids.has(f.parent)), true);
+    if (path.length) roots.sort((a, b) => (b === path[0]) - (a === path[0]));
+    const fill = (el) => {
+      const top = el.scrollTop;
+      el.textContent = '';
+      const head = (id, name, color, n, depth) => {
+        const b = document.createElement('button'), dot = document.createElement('span'), nm = document.createElement('span'), c = document.createElement('span'), ar = document.createElement('span');
+        b.className = 'pk pk-f' + (open.has(id) ? '' : ' shut'); b.style.paddingInlineStart = (12 + depth * 20) + 'px';
+        b.setAttribute('aria-expanded', String(open.has(id)));
+        dot.className = 'dot'; if (color) dot.style.background = color;
+        nm.className = 'nm'; nm.textContent = name; c.className = 'n'; c.textContent = n; ar.className = 'ar';
+        ar.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+        b.append(dot, nm, c, ar);
+        b.addEventListener('click', () => { if (!open.delete(id)) open.add(id); fill(el); });
+        el.appendChild(b);
+      };
+      const books = (id, depth) => {
+        for (const n of cand) {
+          if (home(n) !== id) continue;
+          const b = document.createElement('button'), nm = document.createElement('span');
+          b.className = 'pk pk-n'; b.style.marginInlineStart = (18 + depth * 20) + 'px'; b.style.setProperty('--nc', coverOf(n));
+          nm.className = 'nm'; nm.textContent = n.name;
+          b.appendChild(nm);
+          b.addEventListener('click', () => closeDialog(n.id));
+          el.appendChild(b);
+        }
+      };
+      const walk = (f, depth) => {
+        const n = count(f.id);
+        if (!n) return;
+        head(f.id, f.name, fcolorOf(f), n, depth);
+        if (!open.has(f.id)) return;
+        books(f.id, depth);
+        for (const k of sortItems(folders.filter((x) => x.parent === f.id), true)) walk(k, depth + 1);
+      };
+      const loose = () => { const n = cand.filter((x) => !home(x)).length; if (n) { head('', 'בלי תיקייה', '', n, 0); if (open.has('')) books('', 0); } };
+      if (!path.length) loose();
+      for (const f of roots) walk(f, 0);
+      if (path.length) loose();
+      el.scrollTop = top;
+    };
+    const id = await dialog({ title, fill });
+    return (typeof id === 'string' && lib.notebooks.get(id)) || null;
+  }
 
   // ----- תפריט קטן ליד הכפתור (כמו ב-GoodNotes) -----
   const ICONS = {
@@ -5136,6 +5419,7 @@
     pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h4',
     play: 'M8 5.5v13l10.5-6.5z',
     check: 'M4 4h16v16H4z M8 12l3 3 5-6',
+    split: 'M3.5 5h17v14h-17z M12 5v14',
     link: 'M10 8H7a4 4 0 0 0 0 8h3 M14 8h3a4 4 0 0 1 0 8h-3 M8.5 12h7',
     unlink: 'M10 8H7a4 4 0 0 0 0 8h3 M14 8h3a4 4 0 0 1 0 8h-3 M5 4l14 16',
   };
@@ -5161,7 +5445,14 @@
       sp.textContent = it.label;
       b.appendChild(sp);
       b.addEventListener('click', () => closePopMenu(it.value));
-      popMenuEl.appendChild(b);
+      if (!it.side) { popMenuEl.appendChild(b); continue; }
+      const row = document.createElement('div'), sb = document.createElement('button'); // כפתור שני באותה שורה
+      row.className = 'pm-row'; sb.className = 'pm-side';
+      sb.title = it.side.label; sb.setAttribute('aria-label', it.side.label + ': ' + it.label);
+      sb.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS[it.side.icon] + '"/></svg>';
+      sb.addEventListener('click', () => closePopMenu(it.side.value));
+      row.append(b, sb);
+      popMenuEl.appendChild(row);
     }
     popMenuEl.hidden = false;
     const r = anchor.getBoundingClientRect(), w = popMenuEl.offsetWidth, h = popMenuEl.offsetHeight;
@@ -5175,7 +5466,7 @@
   document.addEventListener('pointerdown', (e) => {
     if (!popMenuEl.hidden && !popMenuEl.contains(e.target)) {
       closePopMenu(null);
-      if (e.target.closest && e.target.closest('#stage')) e.stopPropagation(); // הקשה על הדף רק סוגרת את התפריט (לא מציירת נקודה)
+      if (e.target.closest && e.target.closest('#work')) e.stopPropagation(); // הקשה על הדף רק סוגרת את התפריט (לא מציירת נקודה)
     }
   }, true);
 
@@ -5221,6 +5512,7 @@
   async function openPage(nbId, pageId) {
     const nb = lib.notebooks.get(nbId);
     if (!nb) return;
+    if (split && split.nb === nb && !swapSides()) closeSplit(); // פתוחה בצד השני: עוברים אליו (אותה מחברת לא נפתחת פעמיים)
     const pg = nb.pages.find((p) => p.id === pageId) || nb.pages.find((p) => p.id === nb.last) || nb.pages[0];
     flushLive();
     clearSelection();
@@ -5295,19 +5587,19 @@
   const TH_W = 240, thumbUrls = new Map();
   // תמונה מוקטנת: החלק העליון של הדף (בגובה רגיל, או בגובה השקופית בעמוד PDF)
   // דף אינסופי: כל הדף מוקטן לתוך מסגרת בגודל של דף רגיל
-  function thumbCanvas(pg, list, imgs) {
+  function thumbCanvas(pg, list, imgs, tw = TH_W) {
     if (pageW(pg) > PAGE_W0) {
       const w = pg.id === curPage ? PAGE_W : pageW(pg), h = pg.id === curPage ? PAGE_H : pageH(pg);
-      return withH(h, () => thumbCanvas0(pg, list, imgs, Math.min(TH_W / w, TH_W * PAGE_H0 / PAGE_W0 / h)), w);
+      return withH(h, () => thumbCanvas0(pg, list, imgs, tw, Math.min(tw / w, tw * PAGE_H0 / PAGE_W0 / h)), w);
     }
-    return withH(baseH(pg), () => thumbCanvas0(pg, list, imgs));
+    return withH(baseH(pg), () => thumbCanvas0(pg, list, imgs, tw));
   }
-  function thumbCanvas0(pg, list, imgs, kInf) {
-    const k = kInf || TH_W / PAGE_W, c = document.createElement('canvas');
-    c.width = TH_W; c.height = Math.round(kInf ? TH_W * PAGE_H0 / PAGE_W0 : PAGE_H * k);
+  function thumbCanvas0(pg, list, imgs, tw, kInf) {
+    const k = kInf || tw / PAGE_W, c = document.createElement('canvas');
+    c.width = tw; c.height = Math.round(kInf ? tw * PAGE_H0 / PAGE_W0 : PAGE_H * k);
     const g = c.getContext('2d');
     if (kInf) { g.fillStyle = '#e9e7e2'; g.fillRect(0, 0, c.width, c.height); }
-    g.setTransform(k, 0, 0, k, kInf ? (TH_W - PAGE_W * k) / 2 : 0, 0);
+    g.setTransform(k, 0, 0, k, kInf ? (tw - PAGE_W * k) / 2 : 0, 0);
     const wasDark = inkDark;
     inkDark = false; // תמונה מוקטנת תמיד בהירה
     try {
@@ -5368,18 +5660,16 @@
   }
 
   // ----- מחברות מחוברות: nb.link = מזהה משותף. רק קישור: שום עמוד לא זז, וכל מחברת נשארת במקומה -----
+  const LINK_MAX = 5;
   function linkedNbs(nb) { // כולל המחברת עצמה; ריק אם אין חיבור
     if (!nb || !nb.link) return [];
     const l = aliveNbs().filter((n) => n.link === nb.link).sort(byName);
     return l.length > 1 && l.includes(nb) ? l : [];
   }
   async function linkNotebook(nb) {
-    const mine = new Set(linkedNbs(nb).concat(nb)), list = aliveNbs().filter((n) => !mine.has(n)).sort(byUpdated)
-      .map((n) => ({ label: folderPath(n.parent).map((f) => f.name + ' › ').join('') + n.name, value: n.id }));
-    if (!list.length) { toast('אין עוד מחברות'); return; }
-    const id = await dialog({ title: 'לאיזו מחברת לחבר את "' + nb.name + '"?\nהמחברות נשארות נפרדות, ועוברים ביניהן ברשימת העמודים.', list });
-    const to = id && lib.notebooks.get(id);
+    const to = await pickNotebook('לאיזו מחברת לחבר את "' + nb.name + '"?\nהמחברות נשארות נפרדות, ועוברים ביניהן ברשימת העמודים.', nb, new Set(linkedNbs(nb).concat(nb)));
     if (!to || !nbAlive(nb) || !nbAlive(to)) return;
+    if (new Set(linkedNbs(nb).concat(nb, linkedNbs(to), to)).size > LINK_MAX) { info('אפשר לחבר יחד עד ' + LINK_MAX + ' מחברות.\nכדי להוסיף, צריך קודם לנתק אחת (⋮ של המחברת בספרייה).'); return; }
     // אם אחת מהן כבר מחוברת לאחרות, כולן יחד
     const key = nb.link || to.link || uid(), old = to.link, ch = [];
     for (const n of lib.notebooks.values()) if ((n === nb || n === to || (old && n.link === old)) && n.link !== key) { n.link = key; ch.push(n); }
@@ -5403,8 +5693,9 @@
     $('#ppBar').hidden = !ppSel;
     $('#ppTitles').hidden = !!ppSel;
     $('#ppAdd').hidden = !!ppSel || !!ppNb;
+    if (ppSel) $('#ppMode').hidden = true;
     pagesPanel.classList.toggle('picking', !!ppSel);
-    [...ppList.children].forEach((el) => el.classList.toggle('picked', !!ppSel && ppSel.has(el.dataset.pid)));
+    ppList.querySelectorAll('.pp-item').forEach((el) => el.classList.toggle('picked', !!ppSel && ppSel.has(el.dataset.pid)));
     if (!ppSel) return;
     const n = ppPicked().length;
     $('#ppTitle').textContent = n === 1 ? 'עמוד אחד נבחר' : n + ' נבחרו';
@@ -5422,57 +5713,102 @@
     ppSel = null;
     trashPages(l);
   });
+  // רוחב החלונית: הרגיל, או מה שנבחר בגרירה של הקצה. לעמודות יש רוחב משלהן
+  const PP_COL = 150;
+  function ppWidth(cols, wide) {
+    const w = (cols ? settings.ppWC : settings.ppW) || (cols || wide ? 360 : 210);
+    return Math.round(Math.max(150, Math.min(window.innerWidth - 60, w)));
+  }
+  let ppVis = []; // המחברות שמוצגות זו ליד זו (נשמר, כדי שהעמודות לא יקפצו כשעוברים ביניהן)
+  function ppColumns(links, n) {
+    const vis = ppVis.filter((x) => links.includes(x)).slice(0, n);
+    for (const x of links) if (vis.length < n && !vis.includes(x)) vis.push(x);
+    for (const x of [ppNb, curNb]) if (x && !vis.includes(x)) { const i = vis.findIndex((y) => y !== curNb && y !== ppNb); vis[i < 0 ? vis.length - 1 : i] = x; }
+    ppVis = vis;
+    return links.filter((x) => vis.includes(x));
+  }
   function renderPagesPanel() {
     if (!curNb) return;
     const links = ppSel ? [] : linkedNbs(curNb);
     if (ppNb === curNb || !links.includes(ppNb)) ppNb = null;
-    // מחברת אחרת (לשונית): רק הצצה והקשה על עמוד. עריכת הרשימה (⋮, כוכב, הוספה) רק במחברת הפתוחה
-    const nb = ppNb || curNb, other = !!ppNb, curId = other ? (nb.pages.find((p) => p.id === nb.last) || nb.pages[0]).id : curPage;
-    const tabs = $('#ppTabs');
-    tabs.hidden = !links.length;
+    const tok = ++ppToken, jobs = [], titles = settings.ppTitles, wantCols = settings.ppCols && links.length > 1;
+    // רחב (טקסט ליד התמונה) רק כשיש הרבה כיתוב; אחרת צר כמו פעם, והכותרת מתחת לתמונה
+    const nb = ppNb || curNb, longTxt = titles && nb.pages.some((p) => (p.title || '').length + (p.note || '').length > 70);
+    const w = ppWidth(wantCols, longTxt), fit = wantCols ? Math.min(links.length, Math.floor((w - 16) / PP_COL)) : 1;
+    const cols = fit > 1 ? ppColumns(links, fit) : null, wide = !cols && longTxt && w >= 300;
+    if (cols) ppNb = null;
+    pagesPanel.style.width = w + 'px';
+    const mode = $('#ppMode');
+    mode.hidden = links.length < 2;
+    mode.classList.toggle('on', wantCols);
+    mode.title = wantCols ? 'מחברת אחת בכל פעם (לשוניות)' : 'המחברות זו ליד זו';
+    mode.setAttribute('aria-label', mode.title); mode.setAttribute('aria-pressed', String(wantCols));
+    // לשוניות: כשרואים מחברת אחת, או כשלא כל המחברות נכנסות בעמודות
+    const tabs = $('#ppTabs'), shown = cols || [nb];
+    tabs.hidden = !links.length || (!!cols && cols.length === links.length);
     tabs.textContent = '';
-    for (const n of links) {
-      const b = document.createElement('button'), s = document.createElement('span');
-      b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(n === nb));
-      b.className = n === nb ? 'on' : '';
+    if (!tabs.hidden) for (const n of links) {
+      if (cols && cols.includes(n)) continue;
+      const on = shown.includes(n), b = document.createElement('button'), s = document.createElement('span');
+      b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(on));
+      b.className = on ? 'on' : '';
       b.style.setProperty('--nc', coverOf(n));
       s.textContent = n.name;
       b.appendChild(s);
-      b.addEventListener('click', () => { if (n === nb) return; ppNb = n === curNb ? null : n; ppList.scrollTop = 0; renderPagesPanel(); });
+      b.addEventListener('click', () => { if (on) return; ppNb = n === curNb ? null : n; ppList.scrollTop = 0; renderPagesPanel(); });
       tabs.appendChild(b);
     }
-    const tok = ++ppToken, jobs = [], titles = settings.ppTitles;
-    // רחב (טקסט ליד התמונה) רק כשיש הרבה כיתוב; אחרת צר כמו פעם, והכותרת מתחת לתמונה
-    const wide = titles && nb.pages.some((p) => (p.title || '').length + (p.note || '').length > 70);
     $('#ppTitle').textContent = links.length ? '' : nb.name; // בלשוניות השם כבר כתוב
     pagesPanel.classList.toggle('titles', wide);
     $('#ppTitles').textContent = titles ? 'הסתרת כותרות' : 'כותרות';
     ppList.textContent = '';
+    ppList.classList.toggle('cols', !!cols);
+    for (const n of shown) {
+      let box = ppList;
+      if (cols) {
+        const col = document.createElement('div'), h = document.createElement('div');
+        col.className = 'pp-col'; h.className = 'pp-colh' + (n === curNb ? ' on' : ''); h.style.setProperty('--nc', coverOf(n)); h.textContent = n.name;
+        box = document.createElement('div'); box.className = 'pp-colb';
+        box.addEventListener('scroll', sharpSoon, { passive: true });
+        col.append(h, box); ppList.appendChild(col);
+      }
+      const curEl = ppFill(box, n, titles, wide, jobs);
+      if (curEl && !ppSel) curEl.scrollIntoView({ block: 'nearest' });
+    }
+    ppSelUI();
+    fillThumbs(jobs, () => tok === ppToken && !pagesPanel.hidden).then(() => { if (tok === ppToken) sharpSoon(); });
+  }
+  // העמודים של מחברת אחת. מחברת אחרת מהפתוחה: רק הצצה והקשה על עמוד (⋮, כוכב ועריכה רק במחברת הפתוחה)
+  function ppFill(box, nb, titles, wide, jobs) {
+    const other = nb !== curNb, curId = other ? (nb.pages.find((p) => p.id === nb.last) || nb.pages[0]).id : curPage;
     let curEl = null;
     nb.pages.forEach((pg, i) => {
       const it = document.createElement('div');
-      it.className = 'pp-item' + (pg.id === curId ? ' cur' : '');
+      it.className = 'pp-item' + (pg.id === curId ? other ? ' cur last' : ' cur' : '');
       it.dataset.pid = pg.id;
       const th = document.createElement('div');
       th.className = 'pp-thumb';
       const img = document.createElement('img');
-      img.alt = '';
+      img.alt = ''; img._pg = pg;
       const u = thumbUrls.get(pg.id);
       if (u && !(pg.id === curPage && pageDirty)) img.src = u; else jobs.push([pg, img]);
       const num = document.createElement('div');
       num.className = 'pp-num';
       num.textContent = i + 1;
-      const kb = document.createElement('button');
-      kb.className = 'kebab';
-      kb.setAttribute('aria-label', 'אפשרויות לעמוד');
-      kb.innerHTML = KEBAB;
-      kb.addEventListener('click', (e) => { e.stopPropagation(); pageActions(pg, kb); });
-      const star = document.createElement('button');
-      star.className = 'pp-star' + (pg.fav ? ' on' : '');
-      star.textContent = pg.fav ? '★' : '☆';
-      star.setAttribute('aria-label', 'עמוד מועדף');
-      star.addEventListener('click', (e) => { e.stopPropagation(); pg.fav = !pg.fav; saveRec('notebooks', curNb); renderPagesPanel(); toast(pg.fav ? 'נוסף למועדפים ★' : 'הוסר מהמועדפים'); });
-      if (other) th.append(img); else th.append(img, kb, star);
+      th.append(img);
+      if (!other) {
+        const kb = document.createElement('button');
+        kb.className = 'kebab';
+        kb.setAttribute('aria-label', 'אפשרויות לעמוד');
+        kb.innerHTML = KEBAB;
+        kb.addEventListener('click', (e) => { e.stopPropagation(); pageActions(pg, kb); });
+        const star = document.createElement('button');
+        star.className = 'pp-star' + (pg.fav ? ' on' : '');
+        star.textContent = pg.fav ? '★' : '☆';
+        star.setAttribute('aria-label', 'עמוד מועדף');
+        star.addEventListener('click', (e) => { e.stopPropagation(); pg.fav = !pg.fav; saveRec('notebooks', curNb); renderPagesPanel(); toast(pg.fav ? 'נוסף למועדפים ★' : 'הוסר מהמועדפים'); });
+        th.append(kb, star);
+      }
       if (!titles || wide) th.appendChild(num);
       it.appendChild(th);
       if (titles) { // כותרת + תקציר. הקשה = עריכה
@@ -5490,13 +5826,83 @@
         if (ppSel) { if (!ppSel.delete(pg.id)) ppSel.add(pg.id); ppSelUI(); return; }
         if (pg.id !== curPage) openPage(nb.id, pg.id);
       });
-      ppList.appendChild(it);
+      box.appendChild(it);
       if (pg.id === curId) curEl = it;
     });
-    ppSelUI();
-    if (curEl && !ppSel) curEl.scrollIntoView({ block: 'nearest' });
-    fillThumbs(jobs, () => tok === ppToken && !pagesPanel.hidden);
+    return curEl;
   }
+  // חלונית רחבה: התמונה השמורה (240 פיקסלים) מטושטשת, אז העמודים שרואים עכשיו מצוירים חד, אחד בכל פעם. לא נשמר במכשיר
+  let sharpTimer = 0, sharpBusy = false;
+  const sharpUrls = [];
+  function sharpFree() { while (sharpUrls.length) URL.revokeObjectURL(sharpUrls.pop()); }
+  function sharpSoon() { clearTimeout(sharpTimer); sharpTimer = setTimeout(sharpRun, 250); }
+  async function sharpRun() {
+    if (pagesPanel.hidden) { sharpFree(); return; }
+    if (sharpBusy) { sharpSoon(); return; }
+    sharpBusy = true;
+    try {
+      for (;;) {
+        if (pagesPanel.hidden || live || penIsDown) return;
+        const box = ppList.getBoundingClientRect();
+        const img = [...ppList.querySelectorAll('img')].find((m) => {
+          const r = m.getBoundingClientRect(), px = r.width * dpr;
+          return r.bottom > box.top && r.top < box.bottom && px > TH_W * 1.3 && (m._px || 0) < Math.min(1000, px) * 0.85 && (m._px || m.src);
+        });
+        if (!img) return;
+        const pg = img._pg, px = Math.round(Math.min(1000, img.getBoundingClientRect().width * dpr));
+        img._px = px;
+        const d = await pageData(pg.id);
+        await assetsReady(pg, d.images, px);
+        if (!img.isConnected) continue;
+        const c = thumbCanvas(pg, d.strokes, d.images, px), b = await new Promise((res) => c.toBlob(res, 'image/webp', 0.9));
+        c.width = 0;
+        if (!b || !img.isConnected) continue;
+        const u = URL.createObjectURL(b);
+        sharpUrls.push(u); img.src = u;
+        if (sharpUrls.length > 60) URL.revokeObjectURL(sharpUrls.shift());
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    } catch (err) { console.error(err); } finally { sharpBusy = false; }
+  }
+  ppList.addEventListener('scroll', sharpSoon, { passive: true });
+  $('#ppMode').addEventListener('click', () => {
+    settings.ppCols = !settings.ppCols; ppNb = null;
+    if (settings.ppCols && ppWidth(true) < 2 * PP_COL + 16) settings.ppWC = 0; // שתי מחברות לפחות ייכנסו
+    saveSettings(); renderPagesPanel();
+  });
+  // גרירת הקצה: הרוחב משתנה מיד, והרשימה מסתדרת מחדש (כמה עמודות) בשחרור
+  (() => {
+    const grip = $('#ppGrip');
+    let d = null;
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      e.preventDefault();
+      d = { id: e.pointerId, x: e.clientX, w: pagesPanel.offsetWidth, moved: false };
+      try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      pagesPanel.classList.add('sizing');
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      if (Math.abs(e.clientX - d.x) > 4) d.moved = true;
+      if (d.moved) pagesPanel.style.width = Math.max(150, Math.min(window.innerWidth - 60, d.w + e.clientX - d.x)) + 'px';
+    });
+    const up = (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const moved = d.moved;
+      d = null;
+      pagesPanel.classList.remove('sizing');
+      if (!moved) return;
+      const w = pagesPanel.offsetWidth, cols = settings.ppCols && !ppSel && linkedNbs(curNb).length > 1;
+      if (cols) settings.ppWC = w; else settings.ppW = w;
+      saveSettings();
+      const top = ppList.scrollTop;
+      if (ppSel) { sharpSoon(); return; }
+      renderPagesPanel();
+      if (!cols) ppList.scrollTop = top;
+    };
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
+  })();
   $('#pagesBtn').addEventListener('click', (e) => {
     e.stopPropagation();
     const wasHidden = pagesPanel.hidden;
@@ -5609,11 +6015,7 @@
     if (!pagesPanel.hidden) renderPagesPanel();
   }
   async function sendPage(pg, move) {
-    const nb = curNb, list = aliveNbs().filter((n) => n !== nb).sort(byUpdated)
-      .map((n) => ({ label: folderPath(n.parent).map((f) => f.name + ' › ').join('') + n.name, value: n.id }));
-    if (!list.length) { toast('אין עוד מחברות'); return; }
-    const id = await dialog({ title: (move ? 'העברת' : 'העתקת') + ' עמוד ' + (nb.pages.indexOf(pg) + 1) + ' אל', list });
-    const dest = id && lib.notebooks.get(id);
+    const nb = curNb, dest = await pickNotebook((move ? 'העברת' : 'העתקת') + ' עמוד ' + (nb.pages.indexOf(pg) + 1) + ' אל', nb, new Set([nb]));
     if (!dest || nb !== curNb || !nb.pages.includes(pg)) return;
     if (move) await takePages([pg], dest);
     else {
@@ -5624,6 +6026,7 @@
         await persist(() => DB.putRec('notebooks', dest));
       } catch (err) { console.error(err); info('ההעתקה לא הצליחה. אפשר לנסות שוב.'); return; }
     }
+    if (split && split.nb === dest) scheduleSide();
     toast((move ? 'העמוד הועבר לסוף "' : 'העמוד הועתק לסוף "') + dest.name + '"' + (move && nb.recs && nb.recs.length ? ' (ההקלטות נשארו כאן)' : ''));
   }
 
@@ -5641,6 +6044,7 @@
     document.body.classList.toggle('dark', settings.dark);
     for (const o of others.values()) freeOther(o);
     invalidateCache(); render();
+    if (split) { withSide(() => { for (const o of others.values()) freeOther(o); cacheValid = false; }); drawSide(); }
   }
   function setViewOnly(on) {
     if (on) { flushLive(); clearSelection(); closePops(); }
@@ -5996,7 +6400,13 @@
     for (const id of settings.recentNbs) add(lib.notebooks.get(id));
     for (const nb of aliveNbs().sort(byUpdated)) add(nb); // עד שיש היסטוריה: לפי עדכון אחרון
     if (!list.length) { toast('אין עוד מחברות'); return; }
-    const id = await popMenu(el, list.map((nb) => ({ label: nb.name, icon: 'book', value: nb.id })), 'מחברות אחרונות');
+    // סמל הפיצול בכל שורה: המחברת נפתחת ליד הנוכחית
+    const id = await popMenu(el, list.map((nb) => ({ label: nb.name, icon: 'book', value: nb.id, side: { icon: 'split', label: 'פתיחה במסך מפוצל', value: { split: nb } } }))
+      .concat(['-', { label: 'מסך מפוצל עם מחברת אחרת', icon: 'split', value: { split: null } }]), 'מחברות אחרונות');
+    if (id && typeof id === 'object') {
+      openSplit(id.split || await pickNotebook('איזו מחברת לפתוח ליד "' + curNb.name + '"?', curNb, new Set([curNb, split && split.nb])));
+      return;
+    }
     const nb = id && lib.notebooks.get(id);
     if (nb && nbAlive(nb) && !busy()) openPage(nb.id, nb.last);
   });
@@ -6399,6 +6809,7 @@
   }
   // אם המחברת הפתוחה עברה לסל: פותחים מחברת אחרת
   function afterTrash() {
+    if (split && !nbAlive(split.nb)) closeSplit();
     if (curNb && !nbAlive(curNb)) {
       flushLive(); clearSelection(); saveCurThumb();
       curNb = null; curPage = null;
@@ -7050,6 +7461,7 @@
     await persist(() => DB.delFiles(v.pages.map((p) => 'undo:' + p))).catch(() => {});
     if (curNb && v.pages.includes(curPage)) await openPage(curNb.id, curPage);
     else updatePageUI();
+    sideReload();
   }
 
   // ===================== גיבוי ל-Google Drive =====================
@@ -7913,6 +8325,7 @@
     nb.updated = Date.now();
     await persist(() => DB.putRec('notebooks', nb));
     if (curNb === nb) await openPage(nb.id, curPage);
+    else sideReload();
     toast(n === 1 ? 'עמוד אחד הומר לכתב' : n + ' עמודים הומרו לכתב');
   }
 
@@ -7941,7 +8354,7 @@
   }
   let imgAt = null; // מקום שנבחר בלחיצה ארוכה; התמונה תמוקם שם
   async function insertImage(blob, retry) {
-    const at = imgAt;
+    const at = imgAt, pid = curPage;
     if (!curPage || loading) return;
     if (viewOnly) setViewOnly(false);
     let r;
@@ -7950,6 +8363,7 @@
       if (await dialog({ title: 'לא הצלחתי לפתוח את התמונה.', ok: retry ? 'נסה שוב' : 'סגירה', noCancel: !retry }) && retry) retry();
       return;
     }
+    backTo(pid);
     flushLive(); clearSelection();
     // במרכז מה שרואים על המסך, בגודל שנראה טבעי, ולא גדול מהמסך
     const vx0 = Math.max(0, -view.ox / view.s), vy0 = Math.max(0, -view.oy / view.s);
@@ -8246,6 +8660,7 @@
     else if (cmd === 'cont') {
       settings.continuous = !settings.continuous; saveSettings();
       clearOthers(); clampView(); render();
+      if (split) { withSide(() => { clearOthers(); clampView(); }); drawSide(); }
       toast(settings.continuous ? 'גלילה רציפה: העמודים אחד אחרי השני' : 'עמוד אחד בכל פעם');
     } else if (cmd === 'fav') { const pg = curPg(); if (pg) { pg.fav = !pg.fav; saveRec('notebooks', curNb); toast(pg.fav ? 'העמוד נוסף למועדפים ★' : 'העמוד הוסר מהמועדפים'); } }
     else if (cmd === 'inf') toggleInf();
@@ -8611,7 +9026,7 @@
     audio.removeAttribute('src');
     if (!keepBar && !player.hidden) { player.hidden = true; resize(true); }
   }
-  function recOnOpen(nbId) { if (play && play.nb.id !== nbId) closePlayer(); }
+  function recOnOpen(nbId) { if (play && play.nb.id !== nbId && !(split && split.nb === play.nb)) closePlayer(); }
   let seeking = false;
   function updatePlayerUI() {
     if (!play) return;
@@ -9366,7 +9781,7 @@
     flushLive(); clearSelection();
     const vx0 = Math.max(0, -view.ox / view.s), vy0 = Math.max(0, -view.oy / view.s);
     const vx1 = Math.min(PAGE_W, (W - view.ox) / view.s);
-    const maxW = Math.max(150, Math.min(PAGE_W * 0.85, (vx1 - vx0) * 0.9));
+    const pid = curPage, maxW = Math.max(150, Math.min(PAGE_W * 0.85, (vx1 - vx0) * 0.9));
     const fs = 15, gap = 25, pad = 4;
     const font = (px, b) => (b ? 'bold ' : '') + px + 'px system-ui, "Segoe UI", Roboto, Arial, sans-serif';
     const m = document.createElement('canvas').getContext('2d');
@@ -9396,6 +9811,7 @@
       g.fillText(l.t, l.rtl ? cw - pad : pad, pad / 2 + i * gap + gap / 2);
     });
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('blob'))), 'image/png'));
+    backTo(pid);
     // מיושר לשורות של הדף
     const x = Math.max(0, Math.min(PAGE_W - cw, (vx0 + vx1) / 2 - cw / 2));
     const y = Math.max(0, Math.round((vy0 + 40) / gap) * gap - pad / 2);
