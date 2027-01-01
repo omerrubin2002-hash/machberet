@@ -153,7 +153,7 @@
     <button data-cmd="pdfList" id="pdfListBtn">ה-PDF שייצאתי</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.06</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.07</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -237,6 +237,7 @@
   <div class="esizes" id="esizes"></div>
   <label class="toggle"><span>מחק דינמי</span><input type="checkbox" id="edyn"></label>
 </div>
+<div id="work">
 <main id="stage">
   <canvas id="main"></canvas>
   <canvas id="ink"></canvas>
@@ -245,10 +246,17 @@
     <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
   </button>
 </main>
+<div id="splitBar" hidden>
+  <button id="splitX" title="סגירת המסך המפוצל" aria-label="סגירת המסך המפוצל"><svg viewBox="0 0 24 24"><path d="M6 6l12 12 M18 6L6 18"/></svg></button>
+  <i></i>
+</div>
+<div id="side" hidden><canvas id="sideC"></canvas></div>
+</div>
 <aside id="pagesPanel" hidden>
-  <div class="pp-head"><span id="ppTitle"></span><button id="ppTitles" class="pp-tbtn">הסתרת כותרות</button><button id="ppClose" aria-label="סגירה">✕</button></div>
+  <div class="pp-head"><span id="ppTitle"></span><button id="ppMode" hidden><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z M9.3 5v14 M14.7 5v14"/></svg></button><button id="ppTitles" class="pp-tbtn">הסתרת כותרות</button><button id="ppClose" aria-label="סגירה">✕</button></div>
   <div id="ppTabs" role="tablist" hidden></div>
   <div id="ppList"></div>
+  <div id="ppGrip" title="גרירה לשינוי הרוחב"></div>
   <button id="ppAdd" class="pp-add">+ עמוד חדש</button>
   <div id="ppBar" class="pp-bar" hidden>
     <button id="ppSelDel" class="danger">מחיקה</button>
