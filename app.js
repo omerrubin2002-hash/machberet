@@ -128,6 +128,7 @@
       libSort: ['updated', 'name', 'created'].includes(s.libSort) ? s.libSort : 'updated',
       lastBackup: +s.lastBackup || 0,
       sideShut: Array.isArray(s.sideShut) ? s.sideShut.filter((x) => typeof x === 'string') : [], // סרגל הצד: תיקיות מקופלות
+      filesShut: s.filesShut === true, // סרגל הצד: "הקלטות" ו"קובצי PDF" מוסתרים
       pdfs: Array.isArray(s.pdfs) ? s.pdfs.filter((p) => p && typeof p.uri === 'string').slice(0, 30) : [], // PDF שיוצאו באפליקציה: { uri, name, at }
       stkAt: +s.stkAt || 0, // שינוי אחרון במדבקות (כדי שייכנס לגיבוי האוטומטי)
       continuous: s.continuous === true,
@@ -3033,10 +3034,8 @@
     const C = clip || clipboard;
     if (!C || busy() || loading || viewOnly) return;
     clearSelection();
-    // מדבקה: על המסך באותו גודל שבו הועתקה, בכל זום (vs = הזום בשמירה; מדבקה ישנה בלי vs: כאילו נשמרה ברוחב דף מלא).
-    // הדבקה רגילה (לא מדבקה): אותו גודל ביחס לדף
-    const k = clip ? (clip.vs > 0 ? clip.vs : fitScale()) / view.s : 1;
-    const T = { k, tx: x - C.cx * k, ty: y - C.cy * k };
+    // תמיד בגודל המקורי ביחס לדף (אותו מספר משבצות), בכל זום. גם מדבקות
+    const T = { k: 1, tx: x - C.cx, ty: y - C.cy };
     const copies = C.items.map((st) => transformStroke(st, T));
     sel = makeSel(copies, tPoly(C.poly, T));
     commit({ add: copies, remove: [] });
@@ -3057,13 +3056,13 @@
   }
   async function saveSticker() {
     if (!sel || busy()) return;
-    const S = selSnapshot(), vs = view.s; // לפני החלון: הבחירה יכולה להתבטל בינתיים
+    const S = selSnapshot(); // לפני החלון: הבחירה יכולה להתבטל בינתיים
     const name = await askName('שם המדבקה', 'מדבקה', 'שמירה');
     if (!name) return;
     // בלי זמן הכתיבה (t): הקשה על מדבקה לא תנגן הקלטה מהמחברת שממנה נלקחה
     const items = S.items.map((k) => (k.img ? Object.assign(imgRec(k), { img: true, page: '' }) : { id: 0, type: k.type, color: k.color, size: k.size, shape: k.shape, pts: k.pts }));
     try {
-      await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, vs, items }));
+      await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, items }));
       stkChanged();
       toast('המדבקה נשמרה · להדבקה: ⋮ ← הוספת תמונה, PDF או מדבקה');
     } catch (err) { console.error(err); info('המדבקה לא נשמרה. נסה שוב.'); }
@@ -5137,6 +5136,8 @@
     pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h4',
     play: 'M8 5.5v13l10.5-6.5z',
     check: 'M4 4h16v16H4z M8 12l3 3 5-6',
+    link: 'M10 8H7a4 4 0 0 0 0 8h3 M14 8h3a4 4 0 0 1 0 8h-3 M8.5 12h7',
+    unlink: 'M10 8H7a4 4 0 0 0 0 8h3 M14 8h3a4 4 0 0 1 0 8h-3 M5 4l14 16',
   };
   const popMenuEl = $('#popMenu');
   let popResolve = null;
@@ -5366,12 +5367,42 @@
     }
   }
 
+  // ----- מחברות מחוברות: nb.link = מזהה משותף. רק קישור: שום עמוד לא זז, וכל מחברת נשארת במקומה -----
+  function linkedNbs(nb) { // כולל המחברת עצמה; ריק אם אין חיבור
+    if (!nb || !nb.link) return [];
+    const l = aliveNbs().filter((n) => n.link === nb.link).sort(byName);
+    return l.length > 1 && l.includes(nb) ? l : [];
+  }
+  async function linkNotebook(nb) {
+    const mine = new Set(linkedNbs(nb).concat(nb)), list = aliveNbs().filter((n) => !mine.has(n)).sort(byUpdated)
+      .map((n) => ({ label: folderPath(n.parent).map((f) => f.name + ' › ').join('') + n.name, value: n.id }));
+    if (!list.length) { toast('אין עוד מחברות'); return; }
+    const id = await dialog({ title: 'לאיזו מחברת לחבר את "' + nb.name + '"?\nהמחברות נשארות נפרדות, ועוברים ביניהן ברשימת העמודים.', list });
+    const to = id && lib.notebooks.get(id);
+    if (!to || !nbAlive(nb) || !nbAlive(to)) return;
+    // אם אחת מהן כבר מחוברת לאחרות, כולן יחד
+    const key = nb.link || to.link || uid(), old = to.link, ch = [];
+    for (const n of lib.notebooks.values()) if ((n === nb || n === to || (old && n.link === old)) && n.link !== key) { n.link = key; ch.push(n); }
+    persist(() => DB.putRecs('notebooks', ch));
+    if (!pagesPanel.hidden) renderPagesPanel();
+    toast('המחברות מחוברות · הלשוניות ברשימת העמודים');
+  }
+  function unlinkNotebook(nb) {
+    const rest = [...lib.notebooks.values()].filter((n) => n !== nb && n.link === nb.link), ch = rest.length === 1 ? [nb, rest[0]] : [nb];
+    for (const n of ch) delete n.link;
+    persist(() => DB.putRecs('notebooks', ch));
+    if (!pagesPanel.hidden) renderPagesPanel();
+    toast('"' + nb.name + '" נותקה. שום עמוד לא השתנה');
+  }
+
   // ----- רשימת העמודים (נפתחת מהסרגל) -----
+  let ppNb = null; // מחברת מחוברת שמציצים בעמודים שלה (null = המחברת הפתוחה)
   let ppToken = 0, ppSel = null; // ppSel = מזהי העמודים שנבחרו (מצב בחירת כמה עמודים), או null
   const ppPicked = () => curNb.pages.filter((p) => ppSel && ppSel.has(p.id));
   function ppSelUI() { // רק הסימונים והכפתורים (בלי לבנות את הרשימה מחדש: הגלילה לא קופצת)
     $('#ppBar').hidden = !ppSel;
-    $('#ppAdd').hidden = $('#ppTitles').hidden = !!ppSel;
+    $('#ppTitles').hidden = !!ppSel;
+    $('#ppAdd').hidden = !!ppSel || !!ppNb;
     pagesPanel.classList.toggle('picking', !!ppSel);
     [...ppList.children].forEach((el) => el.classList.toggle('picked', !!ppSel && ppSel.has(el.dataset.pid)));
     if (!ppSel) return;
@@ -5393,17 +5424,34 @@
   });
   function renderPagesPanel() {
     if (!curNb) return;
+    const links = ppSel ? [] : linkedNbs(curNb);
+    if (ppNb === curNb || !links.includes(ppNb)) ppNb = null;
+    // מחברת אחרת (לשונית): רק הצצה והקשה על עמוד. עריכת הרשימה (⋮, כוכב, הוספה) רק במחברת הפתוחה
+    const nb = ppNb || curNb, other = !!ppNb, curId = other ? (nb.pages.find((p) => p.id === nb.last) || nb.pages[0]).id : curPage;
+    const tabs = $('#ppTabs');
+    tabs.hidden = !links.length;
+    tabs.textContent = '';
+    for (const n of links) {
+      const b = document.createElement('button'), s = document.createElement('span');
+      b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(n === nb));
+      b.className = n === nb ? 'on' : '';
+      b.style.setProperty('--nc', coverOf(n));
+      s.textContent = n.name;
+      b.appendChild(s);
+      b.addEventListener('click', () => { if (n === nb) return; ppNb = n === curNb ? null : n; ppList.scrollTop = 0; renderPagesPanel(); });
+      tabs.appendChild(b);
+    }
     const tok = ++ppToken, jobs = [], titles = settings.ppTitles;
     // רחב (טקסט ליד התמונה) רק כשיש הרבה כיתוב; אחרת צר כמו פעם, והכותרת מתחת לתמונה
-    const wide = titles && curNb.pages.some((p) => (p.title || '').length + (p.note || '').length > 70);
-    $('#ppTitle').textContent = curNb.name;
+    const wide = titles && nb.pages.some((p) => (p.title || '').length + (p.note || '').length > 70);
+    $('#ppTitle').textContent = links.length ? '' : nb.name; // בלשוניות השם כבר כתוב
     pagesPanel.classList.toggle('titles', wide);
     $('#ppTitles').textContent = titles ? 'הסתרת כותרות' : 'כותרות';
     ppList.textContent = '';
     let curEl = null;
-    curNb.pages.forEach((pg, i) => {
+    nb.pages.forEach((pg, i) => {
       const it = document.createElement('div');
-      it.className = 'pp-item' + (pg.id === curPage ? ' cur' : '');
+      it.className = 'pp-item' + (pg.id === curId ? ' cur' : '');
       it.dataset.pid = pg.id;
       const th = document.createElement('div');
       th.className = 'pp-thumb';
@@ -5424,26 +5472,26 @@
       star.textContent = pg.fav ? '★' : '☆';
       star.setAttribute('aria-label', 'עמוד מועדף');
       star.addEventListener('click', (e) => { e.stopPropagation(); pg.fav = !pg.fav; saveRec('notebooks', curNb); renderPagesPanel(); toast(pg.fav ? 'נוסף למועדפים ★' : 'הוסר מהמועדפים'); });
-      th.append(img, kb, star);
+      if (other) th.append(img); else th.append(img, kb, star);
       if (!titles || wide) th.appendChild(num);
       it.appendChild(th);
       if (titles) { // כותרת + תקציר. הקשה = עריכה
-        const tx = document.createElement('button');
+        const tx = document.createElement(other ? 'div' : 'button');
         tx.className = 'pp-text' + (wide ? '' : ' compact');
         const t1 = document.createElement('span');
         t1.className = 'pp-t' + (pg.title ? '' : ' empty');
-        t1.textContent = wide ? pg.title || '+ כותרת' : (i + 1) + (pg.title ? ' · ' + pg.title : '  + כותרת');
+        t1.textContent = wide ? pg.title || (other ? '' : '+ כותרת') : (i + 1) + (pg.title ? ' · ' + pg.title : other ? '' : '  + כותרת');
         tx.appendChild(t1);
         if (pg.note) { const t2 = document.createElement('span'); t2.className = 'pp-n'; t2.textContent = pg.note; tx.appendChild(t2); }
-        tx.addEventListener('click', (e) => { if (ppSel) return; e.stopPropagation(); editPageTitle(pg); });
+        if (!other) tx.addEventListener('click', (e) => { if (ppSel) return; e.stopPropagation(); editPageTitle(pg); });
         it.appendChild(tx);
       }
       it.addEventListener('click', () => {
         if (ppSel) { if (!ppSel.delete(pg.id)) ppSel.add(pg.id); ppSelUI(); return; }
-        if (pg.id !== curPage) openPage(curNb.id, pg.id);
+        if (pg.id !== curPage) openPage(nb.id, pg.id);
       });
       ppList.appendChild(it);
-      if (pg.id === curPage) curEl = it;
+      if (pg.id === curId) curEl = it;
     });
     ppSelUI();
     if (curEl && !ppSel) curEl.scrollIntoView({ block: 'nearest' });
@@ -5453,7 +5501,7 @@
     e.stopPropagation();
     const wasHidden = pagesPanel.hidden;
     closePops();
-    if (wasHidden && curNb) { ppSel = null; pagesPanel.hidden = false; renderPagesPanel(); }
+    if (wasHidden && curNb) { ppSel = null; ppNb = null; pagesPanel.hidden = false; renderPagesPanel(); }
   });
   $('#ppClose').addEventListener('click', () => { pagesPanel.hidden = true; });
   $('#ppTitles').addEventListener('click', () => { settings.ppTitles = !settings.ppTitles; saveSettings(); renderPagesPanel(); });
@@ -5675,15 +5723,17 @@
     for (const nb of aliveNbs()) nb.pages.forEach((pg, i) => { if (pg.fav) out.push({ nb, pg, i }); });
     return out;
   }
+  // מתי נוצר המזהה (uid מתחיל בזמן), או 0 אם זה לא מזהה כזה
+  function idTime(id) { const t = parseInt(String(id).slice(0, 8), 36); return String(id).length === 14 && t > 1.6e12 && t < Date.now() + 864e5 ? t : 0; }
   // קובצי PDF שנוספו למחברות: קובץ → המחברת והעמוד הראשון שלו (גם מה שנוסף לפני שהמסך הזה היה קיים)
   function pdfAdded() {
     const m = new Map();
     for (const nb of aliveNbs()) nb.pages.forEach((pg, i) => {
       if (!pg.bg) return;
       const k = nb.id + '|' + pg.bg.file, o = m.get(k);
-      if (o) o.n++; else m.set(k, { file: pg.bg.file, nb, pg, i, n: 1 });
+      if (o) { o.n++; o.j = i; } else m.set(k, { file: pg.bg.file, nb, pg, i, j: i, n: 1, at: idTime(pg.id) || nb.created || 0 });
     });
-    return [...m.values()].sort((a, b) => (b.nb.created || 0) - (a.nb.created || 0));
+    return [...m.values()];
   }
   function trashItems() {
     const fs = [...lib.folders.values()].filter((f) => f.trashed && folderAlive(f.parent));
@@ -5745,7 +5795,7 @@
   }
   function renderSide() {
     const on = libQuery && libView !== 'recs' ? '' : libView;
-    library.querySelectorAll('.lib-side > .nav, .side-bottom .nav').forEach((b) => b.classList.toggle('on', b.dataset.view === on));
+    library.querySelectorAll('.lib-side .nav[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === on));
     const tr = trashItems();
     $('#cntAll').textContent = aliveNbs().length;
     $('#cntFav').textContent = favPages().length || '';
@@ -5753,6 +5803,9 @@
     $('#cntPdfs').textContent = pdfAdded().length + settings.pdfs.length || '';
     $('#cntTrash').textContent = tr.n || '';
     $('#cntRoot').textContent = '';
+    $('#sideFiles').hidden = settings.filesShut;
+    $('#sideFilesBtn').classList.toggle('shut', settings.filesShut);
+    $('#sideFilesBtn').setAttribute('aria-expanded', String(!settings.filesShut));
     const tree = $('#sideTree');
     tree.textContent = '';
     const shut = new Set(settings.sideShut);
@@ -5806,6 +5859,7 @@
       } else note.onclick = () => driveNow();
     }
   }
+  $('#sideFilesBtn').addEventListener('click', () => { settings.filesShut = !settings.filesShut; saveSettings(); renderSide(); });
   library.querySelectorAll('.nav[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
 
   // סרגל הצד: הקשה = פתיחת התיקייה; לחיצה ארוכה = מצב גרירה. גרירה ושחרור = סדר חדש (בין תיקיות באותה רמה);
@@ -6105,32 +6159,70 @@
     fillThumbs(jobs, () => tok === libToken && !library.hidden);
   }
 
-  // קובצי PDF: נוספו (הקשה = פתיחת המחברת בעמוד הראשון של הקובץ) / יוצאו (הקשה = פתיחת הקובץ מההורדות)
+  // קובצי PDF: לשוניות (הוספתי / ייצאתי), מקובץ לפי תיקייה, החדש למעלה.
+  // נוספו: הקשה = פתיחת המחברת בעמוד הראשון של הקובץ. יוצאו: הקשה = פתיחת הקובץ מההורדות
+  let pdfTab = 'in';
+  // המחברת של PDF שיוצא: לפי המזהה, ובקבצים ישנים (בלי מזהה) לפי השם, רק אם יש מחברת אחת כזאת
+  function pdfOutNb(p, nbs) {
+    if (p.nb) return nbs.find((n) => n.id === p.nb) || null;
+    const name = String(p.name || ''), l = nbs.filter((n) => name === n.name || (name.startsWith(n.name) && /^-(עמוד\d+|\d+_עמודים)$/.test(name.slice(n.name.length))));
+    return l.length === 1 ? l[0] : null;
+  }
   function renderPdfs(tok) {
-    const list = (title, items, none) => {
-      secTitle(title);
-      if (!items.length) { const e = document.createElement('div'); e.className = 'pdf-none'; e.textContent = none; libBody.appendChild(e); return; }
-      const c = document.createElement('div');
-      c.className = 'set-card';
-      for (const x of items) {
-        const b = document.createElement('button'), t = document.createElement('span'), s = document.createElement('span');
-        b.className = 'pdf-row'; s.className = 'sub';
-        t.textContent = x.name; s.textContent = x.sub;
-        b.append(t, s);
-        b.addEventListener('click', x.tap);
-        if (x.file) DB.getFile(x.file).then((r) => { if (tok === libToken && r && r.name) t.textContent = r.name; }).catch((err) => console.error(err));
-        c.appendChild(b);
-      }
-      libBody.appendChild(c);
-    };
-    list('הוספתי למחברות', pdfAdded().map((o) => ({
-      file: o.file, name: o.nb.name, sub: 'במחברת "' + o.nb.name + '" · ' + (o.n === 1 ? 'עמוד ' + (o.i + 1) : o.n + ' עמודים, מעמוד ' + (o.i + 1)),
+    const added = pdfAdded(), nbs = aliveNbs(), jobs = [];
+    const seg = document.createElement('div');
+    seg.className = 'seg pdf-seg';
+    for (const [k, label] of [['in', 'הוספתי (' + added.length + ')'], ['out', 'ייצאתי (' + settings.pdfs.length + ')']]) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.classList.toggle('active', k === pdfTab);
+      b.addEventListener('click', () => { if (pdfTab === k) return; pdfTab = k; renderLibrary(); libBody.scrollTop = 0; });
+      seg.appendChild(b);
+    }
+    libBody.appendChild(seg);
+    const items = pdfTab === 'in' ? added.map((o) => ({
+      file: o.file, name: o.nb.name, at: o.at, nb: o.nb, pg: o.pg,
+      sub: [o.nb.name, o.n === 1 ? 'עמוד ' + (o.i + 1) : 'עמודים ' + (o.i + 1) + '–' + (o.j + 1), dayText(o.at)],
       tap: () => { closeLibrary(); openPage(o.nb.id, o.pg.id); },
-    })), 'עוד לא הוספת PDF. מוסיפים במחברת: ⋮ ← הוספת תמונה, PDF או מדבקה.');
-    list('ייצאתי', settings.pdfs.map((p) => ({
-      name: String(p.name || 'PDF'), sub: stampText(p.at) + ' · בתיקיית ההורדות',
-      tap: () => openSaved({ uri: p.uri, mime: 'application/pdf' }, 'view'),
-    })), 'עוד אין. כל PDF שתייצא באפליקציה בטאבלט יופיע כאן (30 האחרונים).');
+    })) : settings.pdfs.map((p) => {
+      const nb = pdfOutNb(p, nbs), m = /-עמוד(\d+)$/.exec(String(p.name || ''));
+      return {
+        name: String(p.name || 'PDF'), at: +p.at || 0, nb, pg: nb && (nb.pages.find((g) => g.id === p.pg) || (!p.pg && m && nb.pages[m[1] - 1]) || nb.pages[0]),
+        sub: [stampText(p.at), 'בתיקיית ההורדות'],
+        tap: () => openSaved({ uri: p.uri, mime: 'application/pdf' }, 'view'),
+      };
+    });
+    if (!items.length) { emptyMsg(pdfTab === 'in' ? 'עוד לא הוספת PDF.\nמוסיפים במחברת: ⋮ ← הוספת תמונה, PDF או מדבקה.' : 'עוד אין.\nכל PDF שתייצא באפליקציה בטאבלט יופיע כאן (30 האחרונים).'); return; }
+    items.sort((a, b) => b.at - a.at);
+    const groups = new Map(); // התיקייה עם הקובץ החדש ביותר ראשונה
+    for (const x of items) {
+      const f = x.nb && lib.folders.get(x.nb.parent), k = !x.nb ? '?' : f ? f.id : '';
+      if (!groups.has(k)) groups.set(k, { f, title: f ? folderPath(f.id).map((q) => q.name).join(' › ') : x.nb ? 'בלי תיקייה' : 'אחר', list: [] });
+      groups.get(k).list.push(x);
+    }
+    for (const { f, title, list } of groups.values()) {
+      const h = document.createElement('div'), dot = document.createElement('span'), nm = document.createElement('span'), c = document.createElement('span');
+      h.className = 'pdf-head'; dot.className = 'dot'; c.className = 'n';
+      if (f) h.style.setProperty('--fc', fcolorOf(f));
+      nm.textContent = title; c.textContent = list.length;
+      h.append(dot, nm, c);
+      const g = document.createElement('div');
+      g.className = 'pdf-grid';
+      for (const x of list) {
+        const b = document.createElement('button'), th = document.createElement('span'), tx = document.createElement('span'), t = document.createElement('span'), s = document.createElement('span');
+        b.className = 'pdf-row'; th.className = 'th'; tx.className = 'tx'; t.className = 't'; s.className = 'sub';
+        if (x.pg) { const img = document.createElement('img'); img.alt = ''; th.appendChild(img); jobs.push([x.pg, img]); }
+        else th.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICONS.pdf + '"/></svg>';
+        const show = (n) => { t.textContent = n.replace(/\.pdf$/i, '') || 'PDF'; };
+        show(x.name); s.textContent = x.sub.filter(Boolean).join(' · ');
+        tx.append(t, s); b.append(th, tx);
+        b.addEventListener('click', x.tap);
+        if (x.file) DB.getFile(x.file).then((r) => { if (tok === libToken && r && r.name) show(r.name); }).catch((err) => console.error(err));
+        g.appendChild(b);
+      }
+      libBody.append(h, g);
+    }
+    fillThumbs(jobs, () => tok === libToken && !library.hidden);
   }
 
   function renderSettings() {
@@ -6277,12 +6369,16 @@
     }
   }
   async function notebookMenu(nb, anchor) {
+    const lk = linkedNbs(nb).length > 0;
     const a = await popMenu(anchor, [
       { label: 'שינוי שם', icon: 'rename', value: 'ren' }, { label: 'שינוי צבע', icon: 'cover', value: 'color' },
       { label: 'העברה לתיקייה אחרת', icon: 'move', value: 'move' }, { label: 'שכפול', icon: 'copy', value: 'dup' },
+      { label: lk ? 'חיבור לעוד מחברת' : 'חיבור למחברת אחרת', icon: 'link', value: 'link' }, ...(lk ? [{ label: 'ניתוק מהמחברות המחוברות', icon: 'unlink', value: 'unlink' }] : []),
       { label: 'גיבוי המחברת לקובץ', icon: 'backup', value: 'backup' }, { label: 'ייצוא ל-PDF', icon: 'pdf', value: 'pdf' }, '-',
       { label: 'מחיקה', icon: 'del', value: 'del', danger: true }], nb.name);
     if (a === 'pdf') { exportPdf(nb.pages.slice(), nb.name); return; }
+    if (a === 'link') { linkNotebook(nb); return; }
+    if (a === 'unlink') { unlinkNotebook(nb); return; }
     if (a === 'ren') {
       const n = await askName('שם המחברת', nb.name, 'שמירה');
       if (n) { nb.name = n; saveRec('notebooks', nb); renderLibrary(); updatePageUI(); }
@@ -6718,7 +6814,7 @@
           return r && k.img ? Object.assign(r, { img: true }) : r;
         });
         if (!items.every(Boolean)) return null;
-        stks.push({ id: s.id, name: str(s.name, 'מדבקה'), t: +s.t || 0, poly: s.poly, cx: s.cx, cy: s.cy, vs: fin(s.vs) && s.vs > 0 ? s.vs : 0, items });
+        stks.push({ id: s.id, name: str(s.name, 'מדבקה'), t: +s.t || 0, poly: s.poly, cx: s.cx, cy: s.cy, items });
       }
       for (const a of data.audio || []) {
         if (!a || typeof a.id !== 'string' || !a.id.startsWith('rec:')) return null;
@@ -6773,6 +6869,7 @@
       };
       if (pt.length) r.ptrash = pt;
       if (typeof nb.cover === 'string') r.cover = nb.cover;
+      if (typeof nb.link === 'string' && nb.link) r.link = nb.link; // מחברות מחוברות
       if (Array.isArray(nb.recs)) { // הקלטות: רק הפרטים (הקול עצמו ב-audio)
         const rs = nb.recs.filter((m) => m && typeof m.id === 'string' && m.id.startsWith('rec:') && fin(m.start) && fin(m.dur))
           .map((m) => {
@@ -7231,7 +7328,7 @@
     for (const n of lib.notebooks.values()) { m = Math.max(m, n.updated || 0, n.trashed || 0); p += n.pages.length; }
     for (const f of lib.folders.values()) m = Math.max(m, f.trashed || 0, f.created || 0);
     // גם שמות, צבעים, מיקום בתיקיות, סדר העמודים ומועדפים (קודם שינוי כזה לא גרם לגיבוי עד הכתיבה הבאה)
-    const org = [...lib.notebooks.values()].map((n) => [n.id, n.name, n.parent, n.cover, n.pages.map((g) => g.id + g.type + (g.fav ? '*' : '')), (n.ptrash || []).map((g) => '-' + g.id)].join())
+    const org = [...lib.notebooks.values()].map((n) => [n.id, n.name, n.parent, n.cover, n.pages.map((g) => g.id + g.type + (g.fav ? '*' : '')), (n.ptrash || []).map((g) => '-' + g.id)].concat(n.link ? ['~' + n.link] : []).join())
       .concat([...lib.folders.values()].map((f) => [f.id, f.name, f.parent, f.color, f.order].join()));
     return [lib.notebooks.size, lib.folders.size, p, m, hashOf(org.join('|')), settings.stkAt].join(':');
   }
@@ -7306,8 +7403,6 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden && !recorder && !settings.drive.manual) driveAuto('leave'); });
   // יש כתב / שינוי שעוד לא ב-Drive: נקודה כתומה על כפתור הספרייה
   const unbacked = () => !!(settings.drive.on && DRIVE_CLIENT_ID && (pageDirty || libSig() !== settings.drive.sig));
-  function unbackedDot() { $('#libBtn').classList.toggle('unbacked', unbacked()); }
-  setInterval(() => { if (!document.hidden && !live && !penIsDown && performance.now() - lastPenAt > 1500) unbackedDot(); }, 10e3);
   // פתיחת הספרייה (הקשה): אם הטוקן פג ויש מה להעלות, חלון ההתחברות נפתח ונסגר לבד
   function driveOnLibrary() {
     if (!settings.drive.on || !DRIVE_CLIENT_ID || !navigator.onLine) return;
@@ -7328,7 +7423,7 @@
   window.addEventListener('online', () => { drv.tries = 0; driveFlush(); });
   window.addEventListener('offline', () => { if (settings.drive.on) { drv.state = 'offline'; refreshDriveUI(); } });
 
-  function refreshDriveUI() { unbackedDot(); if (!library.hidden) { renderSide(); if (libView === 'settings' && !libQuery) renderLibrary(); } }
+  function refreshDriveUI() { if (!library.hidden) { renderSide(); if (libView === 'settings' && !libQuery) renderLibrary(); } }
   function driveStatusText() {
     const d = settings.drive;
     if (drv.state === 'up') return 'מעלה גיבוי ל-Drive…';
@@ -8073,7 +8168,8 @@
     } catch (err) { console.error(err); failed = true; old = !!err.old; } finally { exportBusy = false; }
     if (old) { info(OLD_APK); return; }
     if (saved) {
-      settings.pdfs = [{ uri: saved.uri, name, at: Date.now() }].concat(settings.pdfs).slice(0, 30);
+      const own = [...lib.notebooks.values()].find((n) => n.pages.includes(pages[0]));
+      settings.pdfs = [Object.assign({ uri: saved.uri, name, at: Date.now() }, own ? { nb: own.id, pg: pages[0].id } : {})].concat(settings.pdfs).slice(0, 30);
       saveSettings();
       savedDialog(saved, 'ה-PDF נשמר בתיקיית ההורדות ✓');
     }
