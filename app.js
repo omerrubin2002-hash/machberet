@@ -464,6 +464,7 @@
     const pad = rec.size * 1.5;
     // t = מתי הקו נכתב (מילישניות), לניגון ההקלטה מהרגע הזה
     const st = { id: rec.id, page: rec.page, type, color: rec.color, size: rec.size, t: rec.t, pts, n, arc, total, bbox: [x0 - pad, y0 - pad, x1 + pad, y1 + pad], path: null };
+    if (rec.g) st.g = rec.g; // חלק מגזיר (העתקת אזור): כל מי שיש לו אותו g באותו עמוד נבחר וזז יחד
     if (validShape(rec.shape)) st.shape = { k: rec.shape.k, p: Array.from(rec.shape.p) }; // צורה: נקודות השליטה (לעריכה אחר כך)
     return st;
   }
@@ -491,14 +492,15 @@
       id: r.id, page: r.page, img: true, blob: r.blob, mime: r.mime || (r.blob && r.blob.type) || 'image/png',
       cx, cy, iw, ih, ang: ((ang % 360) + 360) % 360, crop,
     };
+    if (r.g) im.g = r.g;
     if (r.ink) im.ink = r.ink; // טקסט שהומר מכתב יד: הכתב המקורי שמור כאן (חזרה לכתב)
     im.corners = [];
     for (const [lx, ly] of [[-iw / 2, -ih / 2], [iw / 2, -ih / 2], [iw / 2, ih / 2], [-iw / 2, ih / 2]]) im.corners.push(...imgWorld(im, lx, ly));
     im.bbox = polyBox(im.corners);
     return im;
   }
-  function strokeRec(k) { return { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape }; }
-  function imgRec(k) { return { id: k.id, page: k.page, blob: k.blob, mime: k.mime, cx: k.cx, cy: k.cy, iw: k.iw, ih: k.ih, ang: k.ang, crop: k.crop, ink: k.ink }; }
+  function strokeRec(k) { return { id: k.id, page: k.page, type: k.type, color: k.color, size: k.size, pts: k.pts, t: k.t, shape: k.shape, g: k.g }; }
+  function imgRec(k) { return { id: k.id, page: k.page, blob: k.blob, mime: k.mime, cx: k.cx, cy: k.cy, iw: k.iw, ih: k.ih, ang: k.ang, crop: k.crop, ink: k.ink, g: k.g }; }
   // נקודה במערכת של התמונה (ממרכזה, לפני סיבוב) <-> נקודה בדף
   function imgWorld(im, lx, ly) {
     const a = im.ang * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
@@ -2111,7 +2113,7 @@
     }
     return inside;
   }
-  const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t });
+  const baseOf = (st) => ({ type: st.type, color: st.color, size: st.size, t: st.t, g: st.g });
   function moveShapeHandle(x, y) {
     const E = shapeEdit, D = E.drag;
     if (D.move && !D.st2 && Math.hypot(x - D.x0, y - D.y0) * view.s < 4) return; // הזזה: רק אחרי תזוזה אמיתית
@@ -2637,7 +2639,7 @@
     if (cur.length) pieces.push(cur);
     if (!removedAny) return null;
     return pieces.filter((pc) => pc.length >= 6).map((pc) =>
-      makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(pc) }));
+      makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, g: st.g, pts: Float32Array.from(pc) }));
   }
 
   function eraseSeg(x1, y1, x2, y2) {
@@ -2848,8 +2850,9 @@
   function tPoly(poly, T) { return poly.map((v, i) => (i & 1 ? v * T.k + T.ty : v * T.k + T.tx)); }
 
   function computeSelection(poly) {
-    const pb = polyBox(poly), items = [], whole = [], remove = [], keep = [];
+    const pb = polyBox(poly), items = [], whole = [], remove = [], keep = [], gs = groupsIn(poly, pb);
     for (const st of strokes) {
+      if (st.g && gs.has(st.g)) { items.push(st); whole.push(st); continue; } // גזיר שנבחר: כולו
       const b = st.bbox;
       if (b[2] < pb[0] || b[0] > pb[2] || b[3] < pb[1] || b[1] > pb[3]) continue;
       if (st.type === 'tape') { // סרט הסתרה: תמיד שלם (לפי המרכז, או כל נגיעה במצב "קו שלם")
@@ -2888,7 +2891,7 @@
         cur.push(p[c], p[c + 1], p[c + 2]);
       }
       (curIn ? inRuns : outRuns).push(cur);
-      const mk = (pc) => makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, pts: Float32Array.from(pc) });
+      const mk = (pc) => makeStroke({ id: newId(), page: st.page, type: st.type, color: st.color, size: st.size, t: st.t, g: st.g, pts: Float32Array.from(pc) });
       remove.push(st);
       for (const r of inRuns) items.push(mk(r));
       for (const r of outRuns) keep.push(mk(r));
@@ -2898,6 +2901,10 @@
     const part = new Map();
     for (const im of images) {
       const k = im.corners;
+      if (im.g) {
+        if (gs.has(im.g)) { items.push(im); whole.push(im); continue; }
+        if (!isTyped(im) && groupOf(im.g).length > 1) continue; // לאסו קטן בתוך גזיר: רק הכתב שסומן
+      }
       if (isTyped(im)) {
         const ib = polyBox(k);
         if (ib[2] < pb[0] || ib[0] > pb[2] || ib[3] < pb[1] || ib[1] > pb[3]) continue;
@@ -2915,7 +2922,29 @@
         items.push(im); whole.push(im);
       }
     }
-    return { poly, items, whole, remove, keep, part };
+    return { poly: gs.size ? boxPoly(items) : poly, items, whole, remove, keep, part };
+  }
+  // ----- גזיר (העתקת אזור): תמונה + הכתב שעליה, עם אותו g -----
+  const groupOf = (g) => images.concat(strokes).filter((k) => k.g === g);
+  function boxPoly(items) {
+    const B = items.map((k) => k.bbox), x0 = Math.min(...B.map((b) => b[0])), y0 = Math.min(...B.map((b) => b[1])), x1 = Math.max(...B.map((b) => b[2])), y1 = Math.max(...B.map((b) => b[3]));
+    return [x0, y0, x1, y0, x1, y1, x0, y1];
+  }
+  // הגזירים שהלאסו בוחר: המרכז של התמונה בפנים, והלאסו מכסה לפחות חצי ממנה
+  function groupsIn(poly, pb) {
+    const out = new Set();
+    for (const im of images) {
+      if (!im.g || isTyped(im) || out.has(im.g) || !inPoly(poly, im.cx, im.cy) || groupOf(im.g).length < 2) continue;
+      const b = im.bbox, w = Math.min(b[2], pb[2]) - Math.max(b[0], pb[0]), h = Math.min(b[3], pb[3]) - Math.max(b[1], pb[1]);
+      if (w > 0 && h > 0 && w * h >= (b[2] - b[0]) * (b[3] - b[1]) / 2) out.add(im.g);
+    }
+    return out;
+  }
+  // עותק חדש של גזיר הוא גזיר נפרד (אחרת נגיעה באחד בוחרת את שניהם)
+  function regroup(list) {
+    const m = new Map();
+    for (const k of list) if (k.g) { if (!m.has(k.g)) m.set(k.g, uid()); k.g = m.get(k.g); }
+    return list;
   }
   // בחירה של פריטים שלמים; תמונה בודדת מקבלת מסגרת לפי הצורה שלה (גם מסובבת) וכפתורי חיתוך/סיבוב
   function makeSel(items, poly, crop) {
@@ -2931,7 +2960,8 @@
   }
   function selectImage(im) {
     clearSelection();
-    sel = makeSel([im]);
+    const grp = im.g ? groupOf(im.g) : [];
+    sel = grp.length > 1 ? makeSel(grp, boxPoly(grp)) : makeSel([im]);
     updateUI();
     drawSelOverlay();
   }
@@ -2971,10 +3001,17 @@
       if (im) selectImage(im);
       return;
     }
-    const S = computeSelection(P);
-    if (!S.items.length) return;
+    const S = computeSelection(P), area = areaParts(P, S.items);
+    if (!S.items.length) { // אין כתב, אבל יש שם PDF / חלק מתמונה: אפשר להעתיק את האזור
+      if (!area) return;
+      sel = Object.assign(S, { area: P });
+      updateUI(); drawSelOverlay();
+      showSelMenu((b[0] + b[2]) / 2 * view.s + view.ox + stageLeft, b[1] * view.s + view.oy + stageTop);
+      return;
+    }
     // חלק מטקסט מוקלד: הבחירה נשארת בצורת הלאסו (ולא מסגרת סביב כל הטקסט), והצבע רק לאותיות שבפנים
     sel = S.items.length === 1 && S.items[0].img && !S.part.size ? makeSel(S.items) : S;
+    if (area) sel.area = P;
     // צורה אחת שלמה בלאסו: הידיות שלה (שינוי גודל/צורה), וגרירה בפנים = הזזה
     if (S.items.length === 1 && S.items[0].shape && !S.remove.length && S.whole.includes(S.items[0])) sel.shapeSt = S.items[0];
     updateUI();
@@ -3034,6 +3071,7 @@
     octx.strokeStyle = SEL_BLUE;
     octx.stroke();
     octx.setLineDash([]);
+    if (!sel.items.length) return; // אזור בלבד: אין מה להזיז
     if (sel.shapeSt && strokes.includes(sel.shapeSt)) { // צורה: הידיות שלה במקום ארבע הפינות
       if (!(selDrag && selDrag.lifted)) drawHandleDots(sel.shapeSt.shape);
       overlayDirty = true;
@@ -3115,6 +3153,7 @@
 
   function selHit(x, y, touch) {
     const near = touch ? 32 : 24;
+    if (!sel.items.length) return inPoly(sel.poly, x, y) ? { mode: 'move' } : null;
     if (sel.img) {
       const [rx, ry] = rotHandle(sel.img, view.s);
       if (Math.hypot(x - rx, y - ry) * view.s < near) return { mode: 'rot' };
@@ -3157,6 +3196,7 @@
     const D = selDrag;
     if (!D.lifted) {
       if (Math.hypot(e.clientX - D.sx, e.clientY - D.sy) < (D.touch ? TOUCH_SLOP : 3)) return;
+      if (!sel.items.length) return;
       // "מרימים" את הבחירה: מסתירים אותה מהדף ומציירים אותה בשכבה העליונה
       D.lifted = true;
       renderHide = new Set(sel.whole.concat(sel.remove).map((s) => s.id));
@@ -3183,7 +3223,7 @@
       pts[i] = src[i] * T.k + T.tx; pts[i + 1] = src[i + 1] * T.k + T.ty; pts[i + 2] = src[i + 2];
     }
     const shape = st.shape ? { k: st.shape.k, p: st.shape.p.map((v, i) => (i % 2 ? v * T.k + T.ty : v * T.k + T.tx)) } : undefined;
-    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, t: st.t, pts, shape });
+    return makeStroke({ id: newId(), page: curPage, type: st.type, color: st.color, size: st.size * T.k, t: st.t, g: st.g, pts, shape });
   }
   function endSelDrag() {
     const D = selDrag;
@@ -3198,6 +3238,7 @@
       render();
       return;
     }
+    if (!sel.items.length) { clearSelection(); return; }
     if (!D.lifted || (D.T.k === 1 && D.T.tx === 0 && D.T.ty === 0)) {
       renderHide = renderExtra = null;
       if (D.lifted) render(); else drawSelOverlay();
@@ -3218,7 +3259,7 @@
   function copySelection() {
     if (!sel || busy()) return;
     const T = { k: 1, tx: GRID, ty: GRID };
-    const copies = sel.items.map((st) => transformStroke(st, T));
+    const copies = regroup(sel.items.map((st) => transformStroke(st, T)));
     sel = makeSel(copies, tPoly(sel.poly, T));
     commit({ add: copies, remove: [] });
     render();
@@ -3255,17 +3296,73 @@
   function selSnapshot() {
     const b = polyBox(sel.poly);
     return {
-      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, shape: st.shape, pts: Float32Array.from(st.pts) })),
+      items: sel.items.map((st) => (st.img ? makeImg(imgRec(st)) : { page: curPage, type: st.type, color: st.color, size: st.size, t: st.t, g: st.g, shape: st.shape, pts: Float32Array.from(st.pts) })),
       poly: sel.poly.slice(), cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2,
     };
+  }
+  // ----- העתקת אזור: כל מה שרואים בתוך הלאסו -----
+  // מה שלא נכנס לבחירה רגילה: רקע ה-PDF, ותמונות שרק חלק מהן בפנים. null = אין כאלה (העתקה רגילה מספיקה)
+  function areaParts(P, items) {
+    const pg = curPg(), b = polyBox(P), pdf = !!(pg && pg.bg && b[2] > 0 && b[0] < PAGE_W && b[3] > 0 && b[1] < pg.bg.h);
+    const has = new Set(items);
+    const imgs = images.filter((im) => !has.has(im) && im.bbox[2] > b[0] && im.bbox[0] < b[2] && im.bbox[3] > b[1] && im.bbox[1] < b[3]);
+    return pdf || imgs.length ? { pdf, imgs } : null;
+  }
+  let areaBusy = false;
+  // הרקע נשמר כתמונה אחת חתוכה בצורת הלאסו, והכתב נשאר כתב. הכול עם אותו g
+  async function copyArea() {
+    if (!sel || !sel.area || busy() || areaBusy) return;
+    const S = sel, P = S.area, pg = curPg(), A = areaParts(P, S.items);
+    if (!A) { copyToClipboard(); return; }
+    const snap = selSnapshot(), b = polyBox(P);
+    let x0 = Math.max(0, b[0]), y0 = Math.max(0, b[1]), x1 = Math.min(PAGE_W, b[2]), y1 = Math.min(PAGE_H, b[3]);
+    if (!A.imgs.length) y1 = Math.min(y1, pg.bg.h); // (עמוד PDF שהוארך למטה)
+    const k = Math.min(4, 3000 / Math.max(x1 - x0, y1 - y0)), PW = PAGE_W;
+    areaBusy = true;
+    toast('מעתיק את האזור…');
+    try {
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      c.width = Math.max(1, Math.round((x1 - x0) * k)); c.height = Math.max(1, Math.round((y1 - y0) * k));
+      if (A.pdf) {
+        const page = await (await getPdf(pg.bg.file)).getPage(pg.bg.n);
+        const vp = page.getViewport({ scale: k * PW / page.getViewport({ scale: 1 }).width });
+        g.fillStyle = '#fff'; g.fillRect(0, -y0 * k, c.width, pg.bg.h * k);
+        await page.render({ canvasContext: g, viewport: vp, transform: [1, 0, 0, 1, -x0 * k, -y0 * k] }).promise;
+      }
+      const ok = await Promise.all(A.imgs.map(async (im) => { await decodeImg(im); return !!imgBitmap(im); }));
+      if (ok.includes(false)) throw new Error('image');
+      g.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+      for (const im of A.imgs) drawImg(g, im);
+      g.globalAlpha = 1; g.globalCompositeOperation = 'destination-in'; g.fillStyle = '#000';
+      g.beginPath();
+      for (let i = 0; i < P.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, P[i], P[i + 1]);
+      g.closePath(); g.fill();
+      const blob = await new Promise((res, rej) => c.toBlob((v) => (v ? res(v) : rej(new Error('blob'))), 'image/webp', 0.93));
+      c.width = 0;
+      const im = makeImg({ id: newId(), page: '', blob, mime: blob.type, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, iw: x1 - x0, ih: y1 - y0, ang: 0 });
+      const items = [im].concat(snap.items);
+      if (items.length > 1) for (const it of items) it.g = 'a';
+      const box = boxPoly(items.map((it) => (it.bbox ? it : makeStroke(it))));
+      clipboard = { items, poly: box, cx: (box[0] + box[2]) / 2, cy: (box[1] + box[5]) / 2, area: true };
+      if (sel === S) clearSelection();
+      toast('האזור הועתק ✓ לחיצה ארוכה באצבע במקום שרוצים ← הדבקה');
+    } catch (err) {
+      console.error(err);
+      info('האזור לא הועתק. אפשר לנסות שוב.');
+    } finally { areaBusy = false; }
   }
   function pasteAt(x, y, clip) {
     const C = clip || clipboard;
     if (!C || busy() || loading || viewOnly) return;
     clearSelection();
     // תמיד בגודל המקורי ביחס לדף (אותו מספר משבצות), בכל זום. גם מדבקות
+    if (C.area) { // גזיר גדול: לא יוצא מהדף (אם יש לו מקום)
+      const b = polyBox(C.poly), w = (b[2] - b[0]) / 2, h = (b[3] - b[1]) / 2;
+      x = w * 2 > PAGE_W ? PAGE_W / 2 : Math.max(w, Math.min(PAGE_W - w, x));
+      y = h * 2 > PAGE_H ? h : Math.max(h, Math.min(PAGE_H - h, y));
+    }
     const T = { k: 1, tx: x - C.cx, ty: y - C.cy };
-    const copies = C.items.map((st) => transformStroke(st, T));
+    const copies = regroup(C.items.map((st) => transformStroke(st, T)));
     sel = makeSel(copies, tPoly(C.poly, T));
     commit({ add: copies, remove: [] });
     render();
@@ -3289,7 +3386,7 @@
     const name = await askName('שם המדבקה', 'מדבקה', 'שמירה');
     if (!name) return;
     // בלי זמן הכתיבה (t): הקשה על מדבקה לא תנגן הקלטה מהמחברת שממנה נלקחה
-    const items = S.items.map((k) => (k.img ? Object.assign(imgRec(k), { img: true, page: '' }) : { id: 0, type: k.type, color: k.color, size: k.size, shape: k.shape, pts: k.pts }));
+    const items = S.items.map((k) => (k.img ? Object.assign(imgRec(k), { img: true, page: '' }) : { id: 0, type: k.type, color: k.color, size: k.size, g: k.g, shape: k.shape, pts: k.pts }));
     try {
       await persist(() => DB.putFile({ id: 'stk:' + uid(), name, t: Date.now(), poly: S.poly, cx: S.cx, cy: S.cy, items }));
       stkChanged();
@@ -3437,7 +3534,7 @@
     catch (err) { console.error(err); info('הצבע לא השתנה. נסה שוב.'); return; }
     if (sel !== S) return;
     const ink = S.items.filter((st) => !st.img), imgs = S.items.filter((st) => st.img && !typed.includes(st));
-    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && notHl(st) ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, shape: st.shape, pts: st.pts.slice() }));
+    const changed = ink.map((st) => makeStroke({ id: newId(), page: curPage, type: patch.type && notHl(st) ? patch.type : st.type, color: patch.color || st.color, size: st.size, t: st.t, g: st.g, shape: st.shape, pts: st.pts.slice() }));
     const action = { add: S.keep.concat(changed, repl), remove: S.whole.filter((st) => !st.img).concat(S.remove, typed) };
     sel = makeSel(changed.concat(imgs, repl), S.poly);
     if (S.part && S.part.size) { sel.part = new Map(); typed.forEach((im, i) => { if (S.part.has(im)) sel.part.set(repl[i], S.part.get(im)); }); }
@@ -3466,6 +3563,13 @@
     };
     const run = (fn) => () => { ctxMenu.hidden = true; fn(); };
     ctxMenu.textContent = '';
+    if (!sel.items.length) { // אזור בלי כתב (רק PDF / חלק מתמונה)
+      ctxMenu.appendChild(btn('העתקת אזור', run(copyArea)));
+      if (gem) ctxMenu.appendChild(btn('הסבר', run(explainSelection)));
+      ctxMenu.className = 'cm';
+      placeCtx(cx, cy);
+      return;
+    }
     const top = document.createElement('div');
     top.className = 'cm-top';
     top.appendChild(btn('העתקה', run(copyToClipboard), '', 'clip'));
@@ -3488,6 +3592,7 @@
       }, 'cm-head');
       ctxMenu.append(h, box);
     };
+    if (sel.area) add(areaParts(sel.area, sel.items).pdf ? 'העתקת אזור (עם ה-PDF)' : 'העתקת אזור (עם התמונה)', copyArea);
     if (paste) add('הדבקה', paste);
     if (isTyped(im)) add('עריכת טקסט', () => editTyped(im));
     if (im) { add('סיבוב', rotateSelImg); add('חיתוך', () => { if (sel && !sel.crop) toggleCrop(); }); }
@@ -4995,9 +5100,9 @@
     pops.lasso.querySelectorAll('[data-lmode]').forEach((b) => b.classList.toggle('active', b.dataset.lmode === settings.lassoMode));
     pops.laser.querySelectorAll('[data-laser]').forEach((b) => b.classList.toggle('active', (b.dataset.laser === 'keep') === settings.laserKeep));
     [...colorsEl.children].forEach((b) => b.classList.toggle('active', b.dataset.color === it.color));
-    $('#selGroup').hidden = !sel;
+    $('#selGroup').hidden = !sel || !sel.items.length;
     // בזמן בחירה: גדלים וצבעים מוסתרים, כדי שכפתורי הבחירה ייכנסו בסרגל גם במסך צר
-    colorsEl.hidden = !!sel;
+    colorsEl.hidden = !!sel && !!sel.items.length;
     $('#imgCrop').hidden = $('#imgRot').hidden = !(sel && sel.img);
     $('#imgCrop').classList.toggle('active', !!(sel && sel.crop));
     // תפריט העט
@@ -6932,7 +7037,7 @@
     if (pg.h) np.h = pg.h;
     if (pg.bg) np.bg = Object.assign({}, pg.bg); // אותו קובץ PDF, משותף
     const src = await pageData(pg.id);
-    const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Float32Array.from(s.pts) }));
+    const recs = src.strokes.map((s) => ({ id: newId(), page: np.id, type: s.type, color: s.color, size: s.size, t: s.t, g: s.g, shape: s.shape, pts: Float32Array.from(s.pts) }));
     if (recs.length) await persist(() => DB.putStrokeRecs(recs));
     const irecs = src.images.map((im) => Object.assign(imgRec(im), { id: newId(), page: np.id }));
     if (irecs.length) await persist(() => DB.putImgRecs(irecs));
@@ -7058,7 +7163,7 @@
           chk();
           if (pg.bg) fileIds.add(pg.bg.file);
           for (const s of await DB.load(pg.id)) {
-            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, shape: s.shape, pts: Array.from(s.pts, r2) }));
+            parts.push((count ? ',' : '') + JSON.stringify({ id: s.id, page: s.page, type: s.type, color: s.color, size: s.size, t: s.t, g: s.g, shape: s.shape, pts: Array.from(s.pts, r2) }));
             count++;
           }
         }
@@ -7172,6 +7277,7 @@
     const crop = Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(fin) ? m.crop : [0, 0, 1, 1];
     const mime = typeof m.mime === 'string' ? m.mime : 'image/png';
     const r = { id: m.id, page: m.page, blob: b64Blob(m.data, mime), mime, crop };
+    if (typeof m.g === 'string') r.g = m.g;
     // טקסט מוקלד / כתב שהומר: הפרטים לעריכה ול"חזרה לכתב" (בלי זה, אחרי שחזור זו רק תמונה)
     const k = m.ink;
     if (k && typeof k === 'object' && typeof k.text === 'string' && Array.isArray(k.strokes) && k.box && typeof k.box === 'object' &&
@@ -7186,6 +7292,7 @@
     for (const v of s.pts) if (typeof v !== 'number' || !isFinite(v)) return null;
     const r = { id: s.id, page: s.page, type: STROKE_TYPES.includes(s.type) ? s.type : 'fountain', color: typeof s.color === 'string' ? s.color : '#000000', size: +s.size || 2.5, pts: Float32Array.from(s.pts) };
     if (fin(s.t)) r.t = s.t;
+    if (typeof s.g === 'string') r.g = s.g;
     if (validShape(s.shape)) r.shape = { k: s.shape.k, p: s.shape.p.slice() };
     return r;
   }
@@ -7988,7 +8095,7 @@
       else {
         const p = Float32Array.from(it.pts);
         for (let i = 0; i < p.length; i += 3) { p[i] += dx; p[i + 1] += dy; }
-        r = makeStroke({ id: it.id, page: it.page, type: it.type, color: it.color, size: it.size, t: it.t, pts: p,
+        r = makeStroke({ id: it.id, page: it.page, type: it.type, color: it.color, size: it.size, t: it.t, g: it.g, pts: p,
           shape: it.shape ? { k: it.shape.k, p: it.shape.p.map((v, i) => v + (i % 2 ? dy : dx)) } : undefined });
       }
       memo.set(it, r);
