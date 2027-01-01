@@ -135,8 +135,23 @@ svg.flip { transform: scaleX(-1); }
 .menu-label { font-size: 13px; color: #777; padding: 6px 14px 4px; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 
+#work { flex: 1 1 auto; min-height: 0; display: flex; direction: ltr; position: relative; overflow: hidden; }
+/* מסך מפוצל */
+#side { position: relative; overflow: hidden; touch-action: none; direction: rtl; background: var(--desk); }
+#side[hidden], #splitBar[hidden] { display: none; }
+#sideC { position: absolute; left: 0; top: 0; width: 100%; height: 100%; touch-action: none; }
+#splitBar { order: 2; flex: 0 0 24px; position: relative; z-index: 6; display: flex; flex-direction: column; align-items: center; background: var(--bar); box-shadow: inset 1px 0 0 var(--line), inset -1px 0 0 var(--line); touch-action: none; cursor: ew-resize; }
+#splitBar i { position: absolute; top: 50%; width: 5px; height: 60px; margin-top: -30px; border-radius: 3px; background: #a9a69d; pointer-events: none; }
+#splitBar.drag { opacity: 0.85; } #splitBar.drag i { background: #1e4fd8; }
+#splitX { width: 24px; height: 52px; padding: 0; border-radius: 0 0 8px 8px; color: #b3261e; }
+#splitX svg { width: 18px; height: 18px; stroke-width: 2.6; }
+body.dark #splitX { color: #ff8a80; }
+/* הצד שכותבים בו עכשיו: פס כחול למעלה */
+#work.split #stage::after { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: #1e4fd8; z-index: 4; pointer-events: none; }
 #stage {
   flex: 1 1 auto;
+  min-width: 0;
+  direction: rtl;
   position: relative;
   overflow: hidden;
   touch-action: none;
@@ -439,8 +454,26 @@ body.dark #ppTabs button.on { background: #34363d; color: var(--ink); }
 .pp-thumb { position: relative; }
 .pp-head .pp-tbtn { width: auto; height: 32px; padding: 0 10px; margin-inline-start: auto; font: inherit; font-size: 13px; font-weight: 500; color: #555; border-radius: 8px; white-space: nowrap; flex: none; }
 /* כותרות: חלון רחב יותר, תמונה מימין והטקסט לידה */
-#pagesPanel.titles { width: 360px; max-width: calc(100vw - 40px); }
-#pagesPanel.titles .pp-item { display: grid; grid-template-columns: 140px 1fr; gap: 12px; align-items: start; }
+#ppMode { width: 38px; height: 36px; flex: none; margin-inline-start: auto; color: #555; border-radius: 8px; }
+#ppMode svg { width: 21px; height: 21px; }
+#ppMode.on { background: var(--active); color: #1e4fd8; }
+#ppMode:not([hidden]) + .pp-tbtn { margin-inline-start: 2px; }
+body.dark #ppMode { color: #b8bbc4; }
+body.dark #ppMode.on { color: #8fa6ff; }
+/* ידית בקצה: גרירה משנה את הרוחב */
+#ppGrip { position: absolute; top: 0; bottom: 0; right: -10px; width: 20px; z-index: 2; cursor: ew-resize; touch-action: none; display: grid; place-items: center; }
+#ppGrip::before { content: ""; width: 5px; height: 54px; border-radius: 3px; background: #a9a69d; box-shadow: 0 0 0 2px var(--bar); }
+#pagesPanel.sizing #ppGrip::before { background: #1e4fd8; }
+body.dark #ppGrip::before { background: #6b6e78; }
+/* מחברות מחוברות זו ליד זו */
+#ppList.cols { flex-direction: row; gap: 0; padding: 0 8px; overflow: hidden; }
+.pp-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.pp-colh { flex: 0 0 auto; margin: 0 4px 6px; padding: 4px 4px 6px; font-size: 13px; line-height: 1.25; min-height: 32px; text-align: center; color: #666; border-bottom: 3px solid var(--nc); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pp-colh.on { font-weight: 700; color: var(--ink); }
+body.dark .pp-colh:not(.on) { color: #b8bbc4; }
+.pp-colb { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 4px 8px 10px; display: flex; flex-direction: column; gap: 14px; touch-action: pan-y; }
+.pp-item.cur.last img { box-shadow: 0 0 0 2px #8ea3d8; }
+#pagesPanel.titles .pp-item { display: grid; grid-template-columns: 42% 1fr; gap: 12px; align-items: start; }
 .pp-text {
   display: flex; flex-direction: column; gap: 4px; align-items: stretch; text-align: start;
   width: auto; height: auto; min-height: 60px; padding: 6px 8px; border-radius: 10px; font: inherit; color: inherit;
@@ -660,6 +693,10 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
   width: 100%; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 12px;
   font: inherit; font-size: 16px; text-align: right; border-radius: 9px;
 }
+#popMenu .pm-row { display: flex; align-items: center; }
+#popMenu .pm-row button:first-child { flex: 1 1 auto; min-width: 0; }
+#popMenu .pm-row button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#popMenu .pm-side { flex: 0 0 auto; width: 48px; justify-content: center; padding: 0; border-inline-start: 1px solid rgba(128, 128, 128, 0.25); border-radius: 0 9px 9px 0; }
 #popMenu button:active { background: var(--active); }
 #popMenu button svg { width: 22px; height: 22px; flex: 0 0 auto; color: #555; }
 #popMenu button.danger, #popMenu button.danger svg { color: #c62828; }
@@ -693,6 +730,16 @@ body.dark .backup-note.warn { background: #3a2c12; color: #ffc46b; }
 .dlg-input { font: inherit; font-size: 17px; padding: 10px 12px; border: 1px solid #ccc; border-radius: 10px; -webkit-user-select: text; user-select: text; }
 .dlg-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
 .dlg-list button { width: 100%; height: 46px; text-align: right; padding: 0 14px; font: inherit; font-size: 16px; background: #f4f3ef; display: block; }
+#dlg .dlg-box:has(.pk) { width: min(460px, 100%); }
+.dlg-list .pk { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; }
+.dlg-list .pk .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-list .pk-f { font-weight: 700; background: transparent; }
+.dlg-list .pk-f .dot { width: 13px; height: 13px; border-radius: 4px; background: #8b8f9a; flex: 0 0 auto; }
+.dlg-list .pk-f .n { font-size: 13px; font-weight: 400; opacity: 0.6; }
+.dlg-list .pk-f .ar { display: grid; place-items: center; }
+.dlg-list .pk-f .ar svg { width: 18px; height: 18px; transition: transform .15s; }
+.dlg-list .pk-f.shut .ar svg { transform: rotate(90deg); }
+.dlg-list .pk-n { width: auto; border-inline-start: 4px solid var(--nc); border-radius: 6px 10px 10px 6px; }
 .dlg-list button.danger, .dlg-btns button.danger { color: #b3261e; }
 .dlg-btns { display: flex; gap: 8px; justify-content: flex-start; }
 .dlg-btns button { width: auto; padding: 0 18px; height: 42px; font: inherit; font-size: 16px; background: #efede8; }
