@@ -153,7 +153,7 @@
     <button data-cmd="pdfList" id="pdfListBtn">ה-PDF שייצאתי</button>
     <button data-cmd="backup">גיבוי המחברת לקובץ</button>
   </div>
-  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.05</div>
+  <div id="verLabel" style="text-align:center;font-size:12px;opacity:.5;padding:6px">גרסה 8.06</div>
 </div>
 <div id="palette" hidden></div>
 <div id="penMenu" class="pop" hidden>
@@ -247,6 +247,7 @@
 </main>
 <aside id="pagesPanel" hidden>
   <div class="pp-head"><span id="ppTitle"></span><button id="ppTitles" class="pp-tbtn">הסתרת כותרות</button><button id="ppClose" aria-label="סגירה">✕</button></div>
+  <div id="ppTabs" role="tablist" hidden></div>
   <div id="ppList"></div>
   <button id="ppAdd" class="pp-add">+ עמוד חדש</button>
   <div id="ppBar" class="pp-bar" hidden>
@@ -261,8 +262,11 @@
     <div class="lib-brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.2L16 5l3 3L8.2 18.8z M14 7l3 3"/></svg></span>מחברת</div>
     <button class="nav" data-view="all"><svg viewBox="0 0 24 24"><path d="M5 4h11a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z M5 18a2 2 0 0 1 2-2h11"/></svg>כל המחברות<span class="cnt" id="cntAll"></span></button>
     <button class="nav" data-view="fav"><svg viewBox="0 0 24 24"><path d="M12 4l2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z"/></svg>עמודים מועדפים<span class="cnt" id="cntFav"></span></button>
-    <button class="nav" data-view="recs"><svg viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3z M6 11a6 6 0 0 0 12 0 M12 17v3.5"/></svg>הקלטות<span class="cnt" id="cntRecs"></span></button>
-    <button class="nav" data-view="pdfs"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6"/></svg>קובצי PDF<span class="cnt" id="cntPdfs"></span></button>
+    <button class="nav" id="sideFilesBtn"><svg viewBox="0 0 24 24"><path d="M4 5h16v4H4z M6 9v10h12V9 M10 13h4"/></svg>הקלטות וקבצים<span class="tw"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></button>
+    <div id="sideFiles">
+      <button class="nav" data-view="recs"><svg viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3z M6 11a6 6 0 0 0 12 0 M12 17v3.5"/></svg>הקלטות<span class="cnt" id="cntRecs"></span></button>
+      <button class="nav" data-view="pdfs"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6"/></svg>קובצי PDF<span class="cnt" id="cntPdfs"></span></button>
+    </div>
     <button class="nav side-title-btn" data-view="root"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>ספרייה<span class="cnt" id="cntRoot"></span></button>
     <div id="sideTree"></div>
     <div class="side-bottom">
